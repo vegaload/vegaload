@@ -15,6 +15,7 @@ import (
 	"github.com/vegaload/vegaload/internal/engine"
 	"github.com/vegaload/vegaload/internal/failure"
 	"github.com/vegaload/vegaload/internal/report"
+	"github.com/vegaload/vegaload/internal/stream"
 )
 
 func freeAddr(t *testing.T) string {
@@ -128,6 +129,92 @@ func TestStatsAddrServesTheRunAndItsFinalNumbers(t *testing.T) {
 	}
 	if _, err := readStats(url); err == nil {
 		t.Fatal("/stats still answers after the process would have exited")
+	}
+}
+
+// /stats, the stream and the report are three views of one collector, not
+// three counts: after a run the final /stats, the sum of the stream's point
+// events, the last point's running totals and the report file all agree.
+func TestStatsStreamAndReportAgree(t *testing.T) {
+	clearStreamEnv(t)
+	srv := numbersServer(t)
+	dir := t.TempDir()
+	scenario := writeScenario(t, "s.vl.js", `export default function () {
+		http.get("`+srv.URL+`/status/200");
+		http.get("`+srv.URL+`/status/500");
+		http.get("`+srv.URL+`/slow/5");
+	}`)
+	addr := freeAddr(t)
+	file, out := filepath.Join(dir, "run.ndjson"), filepath.Join(dir, "out.json")
+	args := []string{"-vus", "2", "-duration", "2300ms", "-no-report", "-audit-log", filepath.Join(dir, "a.log"),
+		"-stream-file", file, "-out", out, "-stats-addr", addr, "-stats-linger", "3s", scenario}
+	done := make(chan int, 1)
+	go func() {
+		code, _, _ := captureCmd(t, func() int { return cmdRun(args) })
+		done <- code
+	}()
+
+	var final struct {
+		State         string `json:"state"`
+		TotalRequests int64  `json:"totalRequests"`
+		TotalFailures int64  `json:"totalFailures"`
+		Iterations    int64  `json:"iterations"`
+		DataReceived  int64  `json:"dataReceivedBytes"`
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for final.State != "finished" && time.Now().Before(deadline) {
+		if resp, err := http.Get("http://" + addr + "/stats"); err == nil {
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err := json.Unmarshal(b, &final); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if final.State != "finished" {
+		t.Fatalf("/stats never reported a finished run: %+v", final)
+	}
+	if code := <-done; code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+
+	res, err := loadReportJSON(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Total == 0 || res.Failed == 0 || res.Iterations == nil {
+		t.Fatalf("total %d failed %d iterations %+v: the run recorded nothing to compare", res.Total, res.Failed, res.Iterations)
+	}
+	if final.TotalRequests != res.Total || final.TotalFailures != res.Failed || final.Iterations != res.IterationsCompleted {
+		t.Errorf("/stats has %d requests, %d failures, %d iterations; the report has %d, %d, %d",
+			final.TotalRequests, final.TotalFailures, final.Iterations, res.Total, res.Failed, res.IterationsCompleted)
+	}
+
+	rec, err := stream.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests, failed int64
+	var last map[string]any
+	for _, e := range rec.Events {
+		if e.Type != stream.TypePoint {
+			continue
+		}
+		p := dataOf(t, e)
+		requests += int64(p["requests"].(float64))
+		failed += int64(p["failed"].(float64))
+		last = p
+	}
+	if last == nil {
+		t.Fatal("the stream has no point")
+	}
+	if requests != final.TotalRequests || failed != final.TotalFailures {
+		t.Errorf("the points add up to %d requests, %d failed; /stats has %d, %d", requests, failed, final.TotalRequests, final.TotalFailures)
+	}
+	if int64(last["total"].(float64)) != final.TotalRequests || int64(last["totalFailed"].(float64)) != final.TotalFailures ||
+		int64(last["bytesReceivedTotal"].(float64)) != final.DataReceived {
+		t.Errorf("the last point's totals %v differ from /stats %+v", last, final)
 	}
 }
 

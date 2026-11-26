@@ -123,9 +123,20 @@ stats: serving the final numbers at http://127.0.0.1:9093/stats for 30s (Ctrl-C 
 
 `state` is then `finished`, and `currentUsers` is 0. Ctrl-C stops the wait early. The exit code is the run's own.
 
+## How it relates to the stream and the report
+
+`/stats` does not count anything of its own. It shows the same numbers as the report file and the stream's `point` events. At the end of a run they agree: the final `/stats` totals equal the report's, and the `requests` of the stream's points add up to them.
+
+While the run goes on, each read builds the totals so far from the run's own counters and histograms. Reads within half a second of each other share one answer, so several readers cost no more than one. After the run, `/stats` serves the exact final numbers.
+
+Pick by what the reader needs:
+
+- **Totals, polled.** Use `/stats`. Every answer holds everything so far, so a read that is missed loses nothing. A dashboard or a Harness load test runner works this way.
+- **Every second, pushed.** Use the stream (`-stream-file` or `-stream-push`). A point is one second, so a reader that wants totals has to add the points up, and a point it misses is lost to it.
+
 ## Who can read it
 
-`127.0.0.1:9093` listens on this machine only. `:9093` listens on every interface, so other machines on the network can read the numbers. Use it in a container or a pod, where the reader is next to the run. The endpoint has no password, so do not open it to a network you do not trust.
+`127.0.0.1:9093` listens on this machine only, and so does a bare port such as `9093`. `:9093` listens on every interface, so other machines on the network can read the numbers. Use it in a container or a pod, where the reader is next to the run. The endpoint has no password, so do not open it to a network you do not trust.
 
 The server only answers. VegaLoad sends nothing anywhere because of it. The answer holds the run's numbers, step, check and endpoint names, and error samples. It never holds headers, bodies, options or environment values.
 

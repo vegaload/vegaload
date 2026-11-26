@@ -2083,6 +2083,20 @@ adds. A reader that does not know a field ignores it.
 `/healthz` answers `{"ok":true}`. Any other path is a 404. A method other than
 `GET` or `HEAD` is a 405.
 
+`/stats` does not count anything of its own. It shows the same numbers as the
+report file and the stream's `point` events. At the end of a run they agree: the
+final `/stats` totals equal the report's, and the `requests` of the stream's
+points add up to them. While the run goes on, each read builds the totals so far
+from the run's own counters and histograms. Reads within half a second of each
+other share one answer, so several readers cost no more than one. After the
+run, `/stats` serves the exact final numbers.
+
+Use `/stats` for totals that a reader polls: every answer holds everything so
+far, so a read that is missed loses nothing. A dashboard or a Harness load test
+runner works this way. Use the stream when a reader wants every second pushed to
+it. A point is one second, so a reader that wants totals has to add the points
+up, and a point it misses is lost to it.
+
 The server stops when the run ends. A reader that polls every few seconds can
 miss the last numbers. `-stats-linger` keeps them up a little longer:
 
@@ -2097,8 +2111,8 @@ stats: serving the final numbers at http://127.0.0.1:9093/stats for 30s (Ctrl-C 
 `state` is then `finished`, and `currentUsers` is 0. Ctrl-C stops the wait
 early. The exit code is the run's own.
 
-`127.0.0.1:9093` listens on this machine only. `:9093` listens on every
-interface, so other machines on the network can read the numbers. Use it in a
+`127.0.0.1:9093` listens on this machine only, and so does a bare port such as
+`9093`. `:9093` listens on every interface, so other machines on the network can read the numbers. Use it in a
 container or a pod, where the reader is next to the run. The endpoint has no
 password, so do not open it to a network you do not trust.
 

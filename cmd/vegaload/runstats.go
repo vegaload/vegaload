@@ -45,9 +45,11 @@ func (s *statsExporter) attach(c *report.Collector, executor string) {
 	s.mu.Lock()
 	s.collector, s.executor = c, executor
 	s.mu.Unlock()
-	s.srv.SetSource(func() statsapi.Stats {
+	// Building the numbers is a pass over the collector, so readers within
+	// statsapi.LiveCacheTTL share one. The final numbers are not cached.
+	s.srv.SetSource(statsapi.Cached(func() statsapi.Stats {
 		return statsapi.FromResult(c.Finish(executor, time.Since(c.Start())), c.ActiveVUs(), statsapi.StateRunning)
-	})
+	}, statsapi.LiveCacheTTL))
 }
 
 // finish serves the finished run's numbers from now on. With no result the

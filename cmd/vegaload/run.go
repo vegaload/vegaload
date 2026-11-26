@@ -280,7 +280,7 @@ func parseRunArgs(args []string) (*runConfig, error) {
 	cfg.Stream.register(fs)
 
 	// The /stats exporter, for a scraper such as the Harness stats sidecar's.
-	fs.StringVar(&cfg.StatsAddr, "stats-addr", "", "serve the run's cumulative numbers as JSON at http://ADDR/stats, in the Harness k6 stats sidecar's shape, plus /healthz. \":9093\" listens on every interface, \"127.0.0.1:9093\" on this machine only. Nothing is sent anywhere")
+	fs.StringVar(&cfg.StatsAddr, "stats-addr", "", "serve the run's cumulative numbers as JSON at http://ADDR/stats, in the Harness k6 stats sidecar's shape, plus /healthz. \"9093\" or \"127.0.0.1:9093\" listens on this machine only, \":9093\" on every interface. Nothing is sent anywhere")
 	fs.DurationVar(&cfg.StatsLinger, "stats-linger", 0, "with -stats-addr: keep serving the final numbers this long after the run before exiting, e.g. 30s (Ctrl-C stops it)")
 
 	// FR-CLI-11: pass/fail thresholds.

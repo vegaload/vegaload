@@ -142,7 +142,7 @@ A flag wins over its variable. The live view sends the run's numbers, thresholds
 
 | Flag | Meaning |
 | --- | --- |
-| `-stats-addr` | Serve the run's cumulative numbers as JSON at `http://ADDR/stats`, in the shape of the Harness k6 stats sidecar, and `{"ok":true}` at `/healthz`. `:9093` listens on every interface. `127.0.0.1:9093` listens on this machine only. The server starts before the load and sends nothing anywhere. An address that is taken stops the run with exit code 2. See [Stats endpoint](../guides/stats-endpoint.md). |
+| `-stats-addr` | Serve the run's cumulative numbers as JSON at `http://ADDR/stats`, in the shape of the Harness k6 stats sidecar, and `{"ok":true}` at `/healthz`. A bare port such as `9093` and `127.0.0.1:9093` listen on this machine only. `:9093` listens on every interface. The server starts before the load and sends nothing anywhere. An address that is taken stops the run with exit code 2. See [Stats endpoint](../guides/stats-endpoint.md). |
 | `-stats-linger` | With `-stats-addr`: keep serving the final numbers this long after the run, for example `30s`, then exit. Ctrl-C stops it early. Default `0`. |
 
 ### Safety

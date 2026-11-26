@@ -6,9 +6,17 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
+
+// LiveCacheTTL is how long a running run's snapshot is reused. A snapshot
+// costs a pass over the run's numbers, so several readers, or one reader in
+// a tight loop, share one per interval. It is shorter than any scrape
+// interval a reader is likely to use, so two reads one second apart still
+// see different numbers.
+const LiveCacheTTL = 500 * time.Millisecond
 
 // Server answers GET /stats and GET /healthz. Any other path is 404, and any
 // other method 405.
@@ -20,11 +28,45 @@ type Server struct {
 	source func() Stats
 }
 
-// Listen starts a server on addr (":9093" is every interface,
-// "127.0.0.1:9093" loopback only). Until SetSource is called, /stats is
-// Empty(StateStarting).
+// NormalizeAddr turns a bare port ("9093") into a loopback address
+// ("127.0.0.1:9093"). Listening on every interface has to be asked for, with
+// ":9093" or "0.0.0.0:9093". Any other address is returned as it is.
+func NormalizeAddr(addr string) string {
+	if addr != "" && strings.Trim(addr, "0123456789") == "" {
+		return "127.0.0.1:" + addr
+	}
+	return addr
+}
+
+// Cached wraps f so that it runs at most once per ttl, and every caller in
+// that time gets the same answer. Callers that arrive while f runs wait for
+// it instead of starting another. A ttl of zero or less turns it off.
+func Cached(f func() Stats, ttl time.Duration) func() Stats {
+	if ttl <= 0 {
+		return f
+	}
+	var (
+		mu   sync.Mutex
+		at   time.Time
+		last Stats
+		have bool
+	)
+	return func() Stats {
+		mu.Lock()
+		defer mu.Unlock()
+		if have && time.Since(at) < ttl {
+			return last
+		}
+		last, at, have = f(), time.Now(), true
+		return last
+	}
+}
+
+// Listen starts a server on addr (a bare port or "127.0.0.1:9093" is
+// loopback only, ":9093" is every interface). Until SetSource is called,
+// /stats is Empty(StateStarting).
 func Listen(addr string) (*Server, error) {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := net.Listen("tcp", NormalizeAddr(addr))
 	if err != nil {
 		return nil, err
 	}
