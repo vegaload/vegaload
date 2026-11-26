@@ -218,6 +218,7 @@ func TestMergeDropsPerFileVerdictsAndKeepsTheRest(t *testing.T) {
 	split[0].ThresholdsPassed = &passed
 	split[0].Baseline = &BaselineResult{Path: "base.json"}
 	split[0].Aborted = &AbortInfo{Threshold: "p95 < 1ms"}
+	split[0].Interrupted = true
 	split[0].DroppedIterations = 4
 	split[1].DroppedIterations = 6
 	split[0].Warnings = []string{"same", "first"}
@@ -235,6 +236,9 @@ func TestMergeDropsPerFileVerdictsAndKeepsTheRest(t *testing.T) {
 	}
 	if merged.DroppedIterations != 10 {
 		t.Errorf("dropped %d, want 10", merged.DroppedIterations)
+	}
+	if !merged.Interrupted {
+		t.Errorf("a merge of an interrupted report is not marked interrupted")
 	}
 	if len(merged.Warnings) != 4 || merged.Warnings[0] != "same" || merged.Warnings[2] != "second" || !strings.Contains(merged.Warnings[3], "1 of the 2 merged reports were stopped early") {
 		t.Errorf("warnings %q", merged.Warnings)

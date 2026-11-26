@@ -11,8 +11,8 @@ import (
 )
 
 // runSignals stops a run on Ctrl-C or SIGTERM. The first signal ends ctx:
-// the load stops, a scenario's teardown runs, and the run then exits with
-// the status a shell shows for a process killed by that signal (130 or
+// the load stops, a scenario's teardown runs, the numbers recorded so far
+// are written (marked interrupted), and the run then exits with the status a shell shows for a process killed by that signal (130 or
 // 143). A streamed run ends its stream with run.failed, reason
 // "interrupted". A second signal exits at once.
 type runSignals struct {

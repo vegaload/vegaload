@@ -217,9 +217,19 @@ func TestRun_TeardownAfterTheRunIsStopped(t *testing.T) {
 			cfg.runCtx = ctx
 			time.AfterFunc(700*time.Millisecond, cancel)
 			start := time.Now()
-			_, err = runScenario(cfg)
+			res, err := runScenario(cfg)
 			if err != errInterrupted {
 				t.Fatalf("got %v, want errInterrupted", err)
+			}
+			// The load that ran is kept, and marked, so a long run is not lost.
+			if res == nil || !res.Interrupted || res.Total == 0 {
+				t.Fatalf("an interrupted run returned %+v, want its numbers with Interrupted set", res)
+			}
+			if len(res.Warnings) == 0 || !strings.HasPrefix(res.Warnings[len(res.Warnings)-1], "interrupted: the run was stopped after") {
+				t.Fatalf("warnings %q, want the interrupted one", res.Warnings)
+			}
+			if res.ThresholdsPassed != nil || res.Baseline != nil {
+				t.Fatalf("a partial run was judged: %+v %+v", res.ThresholdsPassed, res.Baseline)
 			}
 			if took := time.Since(start); took > 10*time.Second {
 				t.Fatalf("the stopped run took %v", took)

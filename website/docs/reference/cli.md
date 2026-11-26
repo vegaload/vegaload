@@ -41,7 +41,7 @@ Every command takes `-output text` (the default) or `-output json`. `run` and `d
 | 1 | | `validate`: the scenario is not valid. `compare`: a regression. `merge`: a report cannot be read or merged. `doctor`: a check failed. `init -status`: something is missing. |
 | 2 | VegaLoad refused to start, for example a host that is not allowed. | `validate`, `merge`: bad usage. |
 | 3 | A threshold or the baseline gate was breached. | `merge`: the merged result breached a threshold. |
-| 130, 143 | Stopped by Ctrl-C (130) or SIGTERM (143). The load stops and a scenario's `teardown` runs first. A second Ctrl-C quits at once. | |
+| 130, 143 | Stopped by Ctrl-C (130) or SIGTERM (143). The load stops and a scenario's `teardown` runs first. The numbers so far are still written to `-out` and the HTML report, marked `interrupted`, and no threshold or baseline is judged. A second Ctrl-C quits at once, and writes nothing. | |
 
 A run with no threshold exits 0 even if every call failed. See [Troubleshooting](../help/troubleshooting.md).
 

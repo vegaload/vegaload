@@ -105,6 +105,9 @@ func Merge(rs []*Result) (*Result, error) {
 		if r.Aborted != nil {
 			aborted++
 		}
+		if r.Interrupted {
+			out.Interrupted = true
+		}
 		out.Generator = busiestGenerator(out.Generator, r.Generator)
 		for _, f := range r.DataFiles {
 			if !seenData[f] {

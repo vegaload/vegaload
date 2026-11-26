@@ -280,6 +280,26 @@ func newJar() http.CookieJar {
 	return jar
 }
 
+// storeOnlyJar is the jar of a call whose script set a Cookie header itself.
+// It keeps the cookies the server sets, so later calls send them, but adds
+// none to this call: the net/http client would append the jar's cookies to
+// the script's header, and the server would see a name twice.
+type storeOnlyJar struct{ http.CookieJar }
+
+func (storeOnlyJar) Cookies(*url.URL) []*http.Cookie { return nil }
+
+// jarFor is the jar for the call req: the VU's jar, or storeOnlyJar when the
+// script set its own Cookie header. It is nil with NoCookies.
+func (c *HTTPClient) jarFor(req *http.Request) http.CookieJar {
+	if c.jar == nil {
+		return nil
+	}
+	if _, own := req.Header["Cookie"]; own {
+		return storeOnlyJar{c.jar}
+	}
+	return c.jar
+}
+
 // RowName is the report row of a call to rawURL, after its method:
 // opts.Name, else opts.Group, else the URL's path with the parts that look
 // like ids replaced by {id} (unless NoURLGrouping).
@@ -408,7 +428,7 @@ func (c *HTTPClient) Do(ctx context.Context, method, rawURL string, body []byte,
 		Transport:     transport,
 		Timeout:       timeout,
 		CheckRedirect: c.redirectPolicy(opts.Redirects),
-		Jar:           c.jar,
+		Jar:           c.jarFor(req),
 	}
 
 	start := time.Now()

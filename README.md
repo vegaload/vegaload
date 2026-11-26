@@ -1043,7 +1043,7 @@ A sleep is not a call, so it is in no call's latency. It is part of the iteratio
 
 ### Cookies
 
-Each VU has a cookie jar. A cookie a server sets is sent back on that VU's later calls. The jar is emptied at the start of each iteration, so each iteration is one user's session. `-no-cookies` turns the jar off. A script can still send a `Cookie` header itself.
+Each VU has a cookie jar. A cookie a server sets is sent back on that VU's later calls. The jar is emptied at the start of each iteration, so each iteration is one user's session. `-no-cookies` turns the jar off. `setup()`, each iteration and `teardown()` each start with an empty jar, so a cookie that `setup()` receives is not sent in the iterations or in `teardown()`. Return what they need from `setup()`, as the token in the example below. A script can send a `Cookie` header itself. On that call the jar adds nothing to it, so the server never gets one cookie name twice. The jar still keeps the cookies the server sets, and the next call without its own `Cookie` header sends them.
 
 ### Setup and teardown
 
@@ -1082,6 +1082,7 @@ In Python, `def iteration():` without a parameter still works. The value setup r
 - A setup that fails stops the run with exit code 1. A teardown that fails is a warning in the result.
 - The run's clock, and the live view, start after setup finishes.
 - teardown runs after the load ends, also when `-abort-on-breach` or Ctrl-C stopped it. A second Ctrl-C quits at once.
+- Ctrl-C or SIGTERM does not throw the run away. The numbers recorded so far are written to `-out` and the HTML report, with `interrupted` set and a warning that says how much of the planned time ran. No threshold or baseline is judged, `-junit` and the job summary are not written, and the exit code is still 130 or 143.
 - setup and teardown each have a minute, or `-timeout` if that is longer.
 - `vegaload validate` runs setup, one iteration with its data, then teardown.
 

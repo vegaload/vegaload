@@ -747,6 +747,13 @@ func driverRefused(res protocol.Result) bool {
 	return res.Refused
 }
 
+// interruptedWarning says how much of the planned run an interrupted one
+// covered, so a reader of the report does not take its numbers for a whole run.
+func interruptedWarning(elapsed, planned time.Duration) string {
+	return fmt.Sprintf("interrupted: the run was stopped after %s of a planned %s, so these numbers cover only that time. No threshold or baseline was judged.",
+		elapsed.Round(100*time.Millisecond), planned.Round(100*time.Millisecond))
+}
+
 // runScenario runs cfg end to end: builds the executor and iteration
 // function, runs them, and returns the result. It has no dependency on
 // flag or os, so a test can call it directly. It records into a fresh
@@ -850,10 +857,17 @@ func runScenarioWithCollector(cfg *runConfig, collector *report.Collector) (*rep
 		return nil, runErr
 	}
 	if runCtx.Err() != nil {
+		// Ctrl-C or SIGTERM. What the load recorded is kept: the caller
+		// writes it, marked interrupted, and the exit code stays the
+		// signal's. No threshold or baseline is judged on a partial run.
+		partial := collector.Finish(ex.Name(), elapsed)
+		applyGenerator(partial, genStats, collector.DroppedPercent())
+		partial.Interrupted = true
+		partial.Warnings = append(partial.Warnings, interruptedWarning(elapsed, ex.Duration()))
 		if teardownErr != nil {
-			fmt.Fprintf(os.Stderr, "vegaload run: warning: %s\n", secrets.Redact(teardownErr.Error()))
+			partial.Warnings = append(partial.Warnings, secrets.Redact(teardownErr.Error()))
 		}
-		return nil, errInterrupted
+		return partial, errInterrupted
 	}
 
 	result := collector.Finish(ex.Name(), elapsed)
@@ -1030,12 +1044,22 @@ func executeRun(cfg *runConfig, out *runOutcome) int {
 		result, err = runScenario(cfg)
 	}
 	recordAudit("run", cfg, result, err)
-	if err != nil {
+	// A run stopped by Ctrl-C or SIGTERM comes back with the numbers it
+	// recorded. They are written like any result, marked interrupted, and
+	// no gate is judged. The stream still ends with run.failed
+	// "interrupted", and cmdRun keeps the signal's exit code.
+	interrupted := errors.Is(err, errInterrupted) && result != nil
+	switch {
+	case interrupted:
+		out.fail(err)
+		fmt.Fprintln(os.Stderr, "vegaload run: interrupted, saving the numbers recorded so far")
+	case err != nil:
 		out.fail(err)
 		fmt.Fprintf(os.Stderr, "vegaload run: %s\n", secrets.Redact(err.Error()))
 		return 1
+	default:
+		out.result = result
 	}
-	out.result = result
 
 	switch cfg.OutputMode {
 	case "json":
@@ -1056,12 +1080,12 @@ func executeRun(cfg *runConfig, out *runOutcome) int {
 
 	// FR-RPT-05. A failure here is a warning, like the HTML report: the
 	// load test itself already happened, and its exit code is the gate.
-	if cfg.JUnitPath != "" {
+	if cfg.JUnitPath != "" && !interrupted {
 		if err := report.WriteJUnit(cfg.JUnitPath, result); err != nil {
 			fmt.Fprintf(os.Stderr, "vegaload run: warning: writing -junit: %v\n", err)
 		}
 	}
-	if cfg.StepSummaryPath != "" {
+	if cfg.StepSummaryPath != "" && !interrupted {
 		if err := report.AppendStepSummary(cfg.StepSummaryPath, result); err != nil {
 			fmt.Fprintf(os.Stderr, "vegaload run: warning: writing the GitHub job summary: %v\n", err)
 		}
@@ -1073,6 +1097,10 @@ func executeRun(cfg *runConfig, out *runOutcome) int {
 			// A report-writing failure doesn't fail the run itself —
 			// the load test's own result already happened.
 		}
+	}
+
+	if interrupted {
+		return 1 // cmdRun replaces it with the signal's exit code
 	}
 
 	// FR-CLI-11: a run that completed but broke a threshold exits 3. The
@@ -1152,7 +1180,8 @@ func runJSONL(cfg *runConfig, w io.Writer) (*report.Result, error) {
 	close(done)
 	if err != nil {
 		emit("run_failed", map[string]any{"error": err.Error()})
-		return nil, err
+		// An interrupted run still has the numbers it recorded.
+		return result, err
 	}
 	emit("run_finished", result)
 	return result, nil
