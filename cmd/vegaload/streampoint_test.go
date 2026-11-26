@@ -22,6 +22,15 @@ var newPointFields = []string{
 	"checksPassed", "checksFailed", "checksPassedTotal", "checksFailedTotal",
 }
 
+// within reports whether a and b differ by at most 1%, or by 5.
+func within(a, b float64) bool {
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return d <= 5 || d <= 0.01*b
+}
+
 func TestStreamPointsKeepTheOldFieldsAndCarryTheNewOnes(t *testing.T) {
 	clearStreamEnv(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +68,11 @@ func TestStreamPointsKeepTheOldFieldsAndCarryTheNewOnes(t *testing.T) {
 	if p["activeVUs"] != float64(2) || p["maxVUs"] != float64(2) {
 		t.Errorf("vus: %v/%v", p["activeVUs"], p["maxVUs"])
 	}
-	if p["requests"].(float64) == 0 || p["iterationsCompleted"] != p["requests"] || p["bytesReceived"] != 5*p["requests"].(float64) {
+	// Two VUs loop flat out, so a call or an iteration that straddles the
+	// edge of the second is counted in the next one. The counts agree to
+	// within a few, not exactly.
+	reqs := p["requests"].(float64)
+	if reqs == 0 || !within(p["iterationsCompleted"].(float64), reqs) || !within(p["bytesReceived"].(float64), 5*reqs) {
 		t.Errorf("iterations %v, bytes %v, for %v requests", p["iterationsCompleted"], p["bytesReceived"], p["requests"])
 	}
 	if p["minMs"].(float64) > p["p50Ms"].(float64) || p["p90Ms"].(float64) > p["maxMs"].(float64) {
@@ -73,7 +86,7 @@ func TestStreamPointsKeepTheOldFieldsAndCarryTheNewOnes(t *testing.T) {
 		t.Fatalf("rows: %v", p["rows"])
 	}
 	row := rows[0].(map[string]any)
-	if row["protocol"] != "http1" || row["name"] != "GET /" || row["method"] != "GET" || row["endpoint"] != "/" || row["count"] != p["requests"] {
+	if row["protocol"] != "http1" || row["name"] != "GET /" || row["method"] != "GET" || row["endpoint"] != "/" || !within(row["count"].(float64), reqs) {
 		t.Errorf("row: %v", row)
 	}
 
