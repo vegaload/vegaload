@@ -29,6 +29,7 @@ Some sections appear only when they apply. This page was checked against real 0.
 | `iterations` | A scenario run's iterations. Present only for a scenario run. See below. |
 | `dropped_iterations` | Arrivals that `constant-arrival-rate` or `ramping-arrival-rate` could not start because every VU was busy. They never ran, so they are in no other number. Present when there were any. |
 | `warnings` | Plain sentences about what makes the numbers less trustworthy, such as more than 1% of the planned iterations dropped, or a warning that starts with `generator overloaded:`. Present when there is one. |
+| `interrupted` | `true` when Ctrl-C or SIGTERM stopped the run before its planned end. The numbers cover only the time it ran, and no threshold or baseline was judged. A warning starting `interrupted:` says how long it ran. Present only when it is `true`. |
 | `generator` | How hard the machine running VegaLoad worked during the run. See below. |
 | `time_series` | The run, cut into slices over time. |
 | `thresholds` | Each threshold and its result. Present when you set thresholds. |

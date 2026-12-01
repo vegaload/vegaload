@@ -27,6 +27,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"slices"
 	"strings"
@@ -232,6 +233,10 @@ type HTTPClient struct {
 	noReuse   bool
 	noIDFold  bool
 	transport *http.Transport
+	// jar keeps the cookies servers set, and sends them back on later
+	// calls. It is nil with NoCookies.
+	noCookies bool
+	jar       http.CookieJar
 
 	// insecure is the pool for calls with InsecureSkipVerify, made on
 	// the first such call and reused after it.
@@ -257,6 +262,43 @@ func NoConnectionReuse() HTTPOption { return func(c *HTTPClient) { c.noReuse = t
 // NoURLGrouping keeps a call's path as it is in its report row, instead of
 // replacing the parts that look like ids with {id} (-no-url-grouping).
 func NoURLGrouping() HTTPOption { return func(c *HTTPClient) { c.noIDFold = true } }
+
+// NoCookies turns the cookie jar off (-no-cookies): a cookie a server sets
+// is not sent back unless the script sends it itself.
+func NoCookies() HTTPOption { return func(c *HTTPClient) { c.noCookies = true } }
+
+// ResetCookies forgets every cookie the jar holds. A VU calls it at the
+// start of each iteration, so each iteration is one user's session.
+func (c *HTTPClient) ResetCookies() {
+	if c != nil && !c.noCookies {
+		c.jar = newJar()
+	}
+}
+
+func newJar() http.CookieJar {
+	jar, _ := cookiejar.New(nil) // only options can make it fail
+	return jar
+}
+
+// storeOnlyJar is the jar of a call whose script set a Cookie header itself.
+// It keeps the cookies the server sets, so later calls send them, but adds
+// none to this call: the net/http client would append the jar's cookies to
+// the script's header, and the server would see a name twice.
+type storeOnlyJar struct{ http.CookieJar }
+
+func (storeOnlyJar) Cookies(*url.URL) []*http.Cookie { return nil }
+
+// jarFor is the jar for the call req: the VU's jar, or storeOnlyJar when the
+// script set its own Cookie header. It is nil with NoCookies.
+func (c *HTTPClient) jarFor(req *http.Request) http.CookieJar {
+	if c.jar == nil {
+		return nil
+	}
+	if _, own := req.Header["Cookie"]; own {
+		return storeOnlyJar{c.jar}
+	}
+	return c.jar
+}
 
 // RowName is the report row of a call to rawURL, after its method:
 // opts.Name, else opts.Group, else the URL's path with the parts that look
@@ -295,6 +337,7 @@ func NewHTTPClient(check SafetyCheck, timeout time.Duration, opts ...HTTPOption)
 		opt(c)
 	}
 	c.transport = c.newTransport(nil)
+	c.ResetCookies()
 	return c
 }
 
@@ -385,6 +428,7 @@ func (c *HTTPClient) Do(ctx context.Context, method, rawURL string, body []byte,
 		Transport:     transport,
 		Timeout:       timeout,
 		CheckRedirect: c.redirectPolicy(opts.Redirects),
+		Jar:           c.jarFor(req),
 	}
 
 	start := time.Now()

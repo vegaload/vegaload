@@ -83,6 +83,12 @@ type Result struct {
 	// that ran to its end.
 	Aborted *AbortInfo `json:"aborted,omitempty"`
 
+	// Interrupted is set when Ctrl-C or SIGTERM stopped the run before its
+	// planned end. The numbers cover only the time it ran, and no
+	// threshold or baseline was judged. It is omitted for a run that ran
+	// to its end.
+	Interrupted bool `json:"interrupted,omitempty"`
+
 	// Baseline is the verdict of the baseline gate (FR-CLI-14): this run
 	// compared with a baseline report the user supplied. It is omitted
 	// when the run had no baseline.
