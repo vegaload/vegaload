@@ -38,7 +38,7 @@ These are true of VegaLoad. They are also true of other tools, so we do not coun
 1. **Many protocols in one binary.** VegaLoad has 14 built in: HTTP/1.1, HTTP/2, gRPC, WebSocket, MQTT, Kafka, PostgreSQL, MySQL, Redis, RabbitMQ, FTP, SFTP, TCP and UDP.
 2. **A first run with no script.** `vegaload run -target ... -protocol ...` is one command. The other tools start from a script, a test plan, or a simulation file.
 3. **A local agent loop with a guard.** The MCP server is in the same binary. Your agent can only test hosts you approve, and every run is written to an audit log on your machine.
-4. **A path to Harness.** When you need distributed load, shared history and chaos probes, [Harness Resilience Testing](https://www.harness.io) is the next step. The bridge is planned. It is not released yet.
+4. **A path to Harness.** VegaLoad splits a test across workers itself. When you need managed load infrastructure, shared history and chaos probes, [Harness Resilience Testing](https://www.harness.io) is the next step. The bridge is planned. It is not released yet.
 
 ## How we check these pages
 

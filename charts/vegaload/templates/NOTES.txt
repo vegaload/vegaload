@@ -1,3 +1,19 @@
+{{- if include "vegaload.distributed" . -}}
+A VegaLoad load test was started on {{ .Values.distributed.workers }} worker pods in namespace {{ .Release.Namespace }}:
+the Jobs {{ include "vegaload.fullname" . }}-{{ .Release.Revision }}-coordinator and {{ include "vegaload.fullname" . }}-{{ .Release.Revision }}-workers.
+
+Watch it:
+
+  kubectl get jobs -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }} -w
+
+Read the merged result of every worker (the same summary as a local run):
+
+  kubectl logs -n {{ .Release.Namespace }} job/{{ include "vegaload.fullname" . }}-{{ .Release.Revision }}-coordinator
+
+The coordinator Job fails when a threshold is broken (exit code 3) or when a
+worker fails. A `helm upgrade` while this test runs removes its coordinator
+Service, so the workers stop.
+{{- else -}}
 A VegaLoad load test was started as the Job {{ include "vegaload.fullname" . }}-{{ .Release.Revision }} in namespace {{ .Release.Namespace }}.
 
 Watch it:
@@ -8,9 +24,10 @@ Read the result (the same summary as a local run):
 
   kubectl logs -n {{ .Release.Namespace }} job/{{ include "vegaload.fullname" . }}-{{ .Release.Revision }}
 
-The Job fails when a threshold is broken (exit code 3). To make Helm wait for
-the run and return an error in CI, install with:
+The Job fails when a threshold is broken (exit code 3).
+{{- end }}
+To make Helm wait for the run and return an error in CI, install with:
 
   helm install {{ .Release.Name }} <chart> --wait --wait-for-jobs --timeout 15m
 
-To run again, use `helm upgrade`. Each revision starts a new Job.
+To run again, use `helm upgrade`. Each revision starts new Jobs.

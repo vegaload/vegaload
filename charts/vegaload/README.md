@@ -1,8 +1,10 @@
 # VegaLoad Helm chart
 
-Runs one VegaLoad load test as a Kubernetes Job. The chart creates a Job (and a
-ConfigMap when you give a scenario file). It creates no CRD, no Role and no
-cluster-wide object, so a user with access to one namespace can install it.
+Runs one VegaLoad load test as a Kubernetes Job, or across several worker pods.
+The chart creates a Job (and a ConfigMap when you give a scenario file). With
+`distributed.workers`, it also creates a coordinator Job, its Service and a
+token Secret. It creates no CRD, no Role and no cluster-wide object, so a user
+with access to one namespace can install it.
 
 **Image.** The chart pulls `ghcr.io/vegaload/vegaload`, tagged with the
 chart's `appVersion` (the VegaLoad version, without the `v`). The image is
@@ -31,6 +33,41 @@ kubectl logs -n perf job/smoke-vegaload-1
 error when it fails. Without it, `helm install` returns at once and you watch
 the Job.
 
+## Split the test across pods
+
+One pod uses every core of its node. When that is not enough, set
+`distributed.workers`:
+
+```
+helm install checkout ./charts/vegaload -n perf \
+  --set-file scenario=./checkout.vl.js --set 'run.allowTargets={orders.shop.svc}' \
+  --set run.vus=600 --set run.duration=10m --set 'run.thresholds={p95 < 300ms}' \
+  --set distributed.workers=6 --wait --wait-for-jobs --timeout 30m
+
+kubectl logs -n perf job/checkout-vegaload-1-coordinator
+```
+
+Give `run` the whole test. For a split constant or ramping arrival-rate
+test, set `run.maxVUs` to at least `distributed.workers`; the chart rejects a
+smaller or default value. The chart runs:
+
+- a coordinator Job (`vegaload coordinate`) and a Service in front of it. The
+  coordinator gives each worker its share (here 100 VUs each), starts every
+  worker at once, judges `run.thresholds` (and `run.abortOnBreach`) on the
+  merged numbers, and prints the merged summary. Its exit code is the test's
+  verdict.
+- a worker Job with all its pods at once (`vegaload run -coordinator ...`),
+  spread over nodes when the cluster can (`distributed.spreadWorkers`). The
+  workers get no thresholds of their own.
+- a Secret with a new random token for each revision, read by both as
+  `VEGALOAD_COORDINATOR_TOKEN`.
+
+A worker that fails fails the worker Job, and the coordinator stops the others
+and fails too. A worker that cannot reach the coordinator for 15 seconds stops
+sending load. `helm upgrade` while a distributed test runs removes that
+revision's Service and Secret, so the running workers stop; the Jobs and their
+logs stay. See [Split a test across workers](../../website/docs/guides/split-a-test.md).
+
 ## Run it again
 
 `helm upgrade` with the same or new values starts a new Job (the Job name ends
@@ -58,7 +95,11 @@ See `values.yaml`; every value has a comment. The main ones:
 | `run.target`, `run.protocol` | What to load test (protocol-direct mode). |
 | `scenario` (use `--set-file`) | A scenario file, instead of a target. Set one or the other. |
 | `run.vus`, `run.duration`, `run.executor`, `run.stages`, `run.rate`, `run.maxVUs` | Load shape. They are the flags of `vegaload run`. |
-| `run.thresholds` | Pass or fail rules. |
+| `run.thresholds` | Pass or fail rules. With workers, the coordinator judges them on the merged numbers. |
+| `run.abortOnBreach` | Stop the run as soon as a threshold is broken beyond recovery. |
+| `distributed.workers` | 0 (the default) runs the test in one pod. N splits it across N worker pods with a coordinator. |
+| `distributed.port`, `distributed.joinTimeout` | The coordinator's port, and how long to wait for every worker to start. |
+| `distributed.spreadWorkers`, `distributed.coordinatorResources` | Spread workers over nodes; the coordinator's own resources. |
 | `run.allowTargets` | Extra hosts the run may call. The target's own host is allowed for you. |
 | `image.repository`, `image.tag` | The VegaLoad image. The tag defaults to the chart's `appVersion`. |
 | `resources`, `nodeSelector`, `tolerations`, `affinity` | Where and how the pod runs. |

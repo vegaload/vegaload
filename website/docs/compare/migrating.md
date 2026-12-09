@@ -59,7 +59,7 @@ This runs the scenario once, with one user, and tells you if it works. It makes 
 - **Script code.** k6, Locust, JMeter and Gatling each have their own API. A VegaLoad scenario has its own. You rewrite the steps. You can ask your agent to do it, and then run `vegaload validate`.
 - **Extensions and plugins.** VegaLoad has 14 protocols built in. It has no plugin system for new ones.
 - **Browser tests.** VegaLoad does not drive a browser.
-- **Distributed runs.** VegaLoad has no distributed runner yet. The Helm chart runs one test as a Kubernetes Job.
+- **Distributed setups.** A k6 Operator `TestRun`, a Locust `--master`/`--worker` setup or JMeter remote servers do not carry over. Use `vegaload coordinate`, or `distributed.workers` in the Helm chart. Give every worker the whole test, not its share. See [Split a test across workers](../guides/split-a-test.md).
 
 ## One thing to know about exit codes
 

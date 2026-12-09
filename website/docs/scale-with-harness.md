@@ -14,7 +14,7 @@ VegaLoad is open source and sponsored by Harness. It is built to start small and
 
 **2. CI and CD.** The same test runs in your pipeline, in the same repo. A threshold that fails exits with code 3, so the pull request or the rollout stops. This works today.
 
-**3. Harness Resilience Testing.** When one machine is not enough, or when a team needs one place for results, you move to Harness Resilience Testing. It adds distributed load, shared history and chaos probes. VegaLoad is a way to start. The connection between the two is planned. It is not released.
+**3. Harness Resilience Testing.** When a team needs one place for results, or does not want to run the load generators itself, you move to Harness Resilience Testing. It adds managed load infrastructure, shared history and chaos probes. When one machine is not enough before that, VegaLoad splits a test across your own machines or pods: see [Split a test across workers](/guides/split-a-test). VegaLoad is a way to start. The connection between the two is planned. It is not released.
 
 ## What works today
 
@@ -27,6 +27,7 @@ VegaLoad is open source and sponsored by Harness. It is built to start small and
 | JUnit XML and a GitHub Actions job summary | Available |
 | A container image for Linux amd64 and arm64 | Available |
 | A Helm chart that runs a test as a Kubernetes Job | Available |
+| One test from many workers (`vegaload coordinate`, or `distributed.workers` in the chart) | Available |
 | A GitHub Action | Available |
 | Run in any pipeline that can run a command or a container | Available |
 
@@ -50,7 +51,7 @@ Stay on your laptop and in CI while one machine can make the load you need, and 
 
 Look at Harness Resilience Testing when:
 
-- You need load from many machines at once.
+- You need load from many machines, and you do not want to run them yourself.
 - A team needs one place to see results over time.
 - You want to test how a service behaves under load and under failure together, with chaos probes.
 

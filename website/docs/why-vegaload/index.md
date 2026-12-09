@@ -47,10 +47,10 @@ Be honest about the fit. VegaLoad is probably not the right tool if:
 
 - You need browser tests at scale. k6 has a browser module.
 - You have a large JMeter or Gatling suite that works well, and nobody wants to move it.
-- You need a cluster of load generators today. Look at Harness Resilience Testing, or a tool that already has a hosted service.
+- You want a hosted service that runs the load generators for you. VegaLoad runs on machines or pods you own. Look at Harness Resilience Testing, or a tool with a hosted service.
 
 The [Compare](/compare) pages go through each tool in detail.
 
 ## What comes next
 
-VegaLoad works on your laptop and in CI today. For distributed load and shared history, Harness Resilience Testing is the next step. A command to move a test there is planned. It is not released.
+VegaLoad works on your laptop, in CI and across many machines or pods today. For managed load infrastructure and shared history, Harness Resilience Testing is the next step. A command to move a test there is planned. It is not released.

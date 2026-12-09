@@ -45,17 +45,28 @@ func autoGrace(runDuration time.Duration) time.Duration {
 // rps, are left to the end.
 type breachWatcher struct {
 	thresholds []threshold.Threshold
-	collector  *report.Collector
-	executor   string
-	start      time.Time
+	// snapshot is the run's numbers so far: one collector's, or the
+	// merged numbers of every worker of a coordinated run.
+	snapshot func(elapsed time.Duration) *report.Result
+	start    time.Time
 
 	grace    time.Duration
 	interval time.Duration
 	sustain  int
 }
 
-// newBreachWatcher builds a watcher for the live-judgeable part of ts.
+// newBreachWatcher builds a watcher for the live-judgeable part of ts,
+// looking at one collector.
 func newBreachWatcher(ts []threshold.Threshold, c *report.Collector, executor string, start time.Time, grace time.Duration) *breachWatcher {
+	return newSnapshotWatcher(ts, func(elapsed time.Duration) *report.Result {
+		return c.Finish(executor, elapsed)
+	}, start, grace)
+}
+
+// newSnapshotWatcher builds a watcher that judges whatever snapshot returns.
+// A nil snapshot is skipped, so a look with nothing to judge yet is not a
+// breach.
+func newSnapshotWatcher(ts []threshold.Threshold, snapshot func(time.Duration) *report.Result, start time.Time, grace time.Duration) *breachWatcher {
 	var live []threshold.Threshold
 	for _, t := range ts {
 		if t.Live() != threshold.LiveNone {
@@ -63,7 +74,7 @@ func newBreachWatcher(ts []threshold.Threshold, c *report.Collector, executor st
 		}
 	}
 	return &breachWatcher{
-		thresholds: live, collector: c, executor: executor, start: start,
+		thresholds: live, snapshot: snapshot, start: start,
 		grace: grace, interval: abortInterval, sustain: abortSustain,
 	}
 }
@@ -90,8 +101,11 @@ func (w *breachWatcher) watch(stop <-chan struct{}, cancel context.CancelFunc) *
 		// -exact-percentiles it copies and sorts every sample, so on a
 		// big run it takes a while. Look less often then, to keep the
 		// cost near a tenth of the run's own.
-		res := w.collector.Finish(w.executor, elapsed)
+		res := w.snapshot(elapsed)
 		for i, t := range w.thresholds {
+			if res == nil {
+				break
+			}
 			observed, breached := t.LiveBreach(res)
 			if !breached {
 				streak[i] = 0

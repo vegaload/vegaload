@@ -37,7 +37,7 @@ Not without a check. A run against a host that is not localhost or allow-listed 
 
 ## Can I run it in Docker or Kubernetes?
 
-Docker, yes. A small image is published at `ghcr.io/vegaload/vegaload`. The image holds only the binary, so Python scenarios need a different base image. See [Install](../get-started/install.md). For Kubernetes, the repository has a Helm chart that runs a test as a Job.
+Docker, yes. A small image is published at `ghcr.io/vegaload/vegaload`. The image holds only the binary, so Python scenarios need a different base image. See [Install](../get-started/install.md). For Kubernetes, the repository has a Helm chart that runs a test as a Job, or across several worker pods with `distributed.workers`.
 
 ## How does it compare with k6, JMeter, Locust and Gatling?
 
@@ -45,7 +45,7 @@ See [Compare](../compare/index.md). We say where each tool is the better choice.
 
 ## How do I scale a test across many machines?
 
-See [Scale with Harness](../scale-with-harness.md).
+Run `vegaload coordinate` and point several `vegaload run -coordinator` workers at it, or set `distributed.workers` in the Helm chart. See [Split a test across workers](../guides/split-a-test.md). For managed load infrastructure and shared history, see [Scale with Harness](../scale-with-harness.md).
 
 ## A run failed and I do not know why
 

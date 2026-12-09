@@ -1,3 +1,5 @@
+{{- include "vegaload.validate" . -}}
+{{- $distributed := include "vegaload.distributed" . -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -5,7 +7,11 @@ metadata:
   # `helm upgrade`) is a new Job. Helm deletes any object that is no longer in
   # the new manifest, and the old Job is not. The keep policy stops that, so
   # the old Job and its logs stay until ttlSecondsAfterFinished removes them.
+  {{- if $distributed }}
+  name: {{ include "vegaload.fullname" . }}-{{ .Release.Revision }}-workers
+  {{- else }}
   name: {{ include "vegaload.fullname" . }}-{{ .Release.Revision }}
+  {{- end }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "vegaload.labels" . | nindent 4 }}
@@ -13,80 +19,15 @@ metadata:
     "helm.sh/resource-policy": keep
 spec:
   backoffLimit: 0
+  {{- if $distributed }}
+  # Every worker runs at once. A worker that fails fails the Job, and the
+  # coordinator stops the others.
+  completions: {{ int .Values.distributed.workers }}
+  parallelism: {{ int .Values.distributed.workers }}
+  {{- end }}
   activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds }}
   {{- if .Values.ttlSecondsAfterFinished }}
   ttlSecondsAfterFinished: {{ .Values.ttlSecondsAfterFinished }}
   {{- end }}
   template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: {{ include "vegaload.name" . }}
-        app.kubernetes.io/instance: {{ .Release.Name }}
-      {{- with .Values.podAnnotations }}
-      annotations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-    spec:
-      restartPolicy: Never
-      {{- with .Values.serviceAccountName }}
-      serviceAccountName: {{ . }}
-      {{- end }}
-      {{- with .Values.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 65532
-        runAsGroup: 65532
-        # Makes the /tmp emptyDir writable by this user. Without it the
-        # volume is owned by root and the audit log cannot be written.
-        fsGroup: 65532
-        seccompProfile:
-          type: RuntimeDefault
-      containers:
-        - name: vegaload
-          image: {{ include "vegaload.image" . | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args:
-            {{- include "vegaload.args" . | nindent 12 }}
-          env:
-            - name: HOME
-              value: /tmp
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
-          volumeMounts:
-            - name: tmp
-              mountPath: /tmp
-            {{- if .Values.scenario }}
-            - name: scenario
-              mountPath: /scenario
-              readOnly: true
-            {{- end }}
-          {{- with .Values.resources }}
-          resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-      volumes:
-        - name: tmp
-          emptyDir: {}
-        {{- if .Values.scenario }}
-        - name: scenario
-          configMap:
-            name: {{ include "vegaload.fullname" . }}-scenario-{{ .Release.Revision }}
-        {{- end }}
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+    {{- include "vegaload.podTemplate" (dict "root" . "role" (ternary "worker" "single" (eq $distributed "true"))) | nindent 4 }}

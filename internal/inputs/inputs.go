@@ -38,15 +38,35 @@ type Set struct {
 	path string
 	rows []map[string]any
 	next atomic.Uint64
+
+	// offset and stride pick this process's rows when a test is split
+	// across workers (see Partition). A zero stride means every row.
+	offset uint64
+	stride uint64
 }
 
 var _ netapi.Dataset = (*Set)(nil)
 
 // Next returns the next row in file order, shared by every caller, and
-// starts again from the first row after the last.
+// starts again from the first row after the last. After Partition it
+// returns only this worker's rows.
 func (s *Set) Next() map[string]any {
 	i := s.next.Add(1) - 1
-	return copyRow(s.rows[i%uint64(len(s.rows))])
+	if s.stride > 1 {
+		rows := uint64(len(s.rows))
+		count := (rows-1-s.offset)/s.stride + 1
+		i = s.offset + (i%count)*s.stride
+	} else {
+		i %= uint64(len(s.rows))
+	}
+	return copyRow(s.rows[i])
+}
+
+// Partition makes Next return rows offset, offset+stride, offset+2*stride
+// and so on, wrapping within that worker's own rows. The offset must be
+// less than the row count. Call it before the run starts. Random is not changed.
+func (s *Set) Partition(offset, stride uint64) {
+	s.offset, s.stride = offset, stride
 }
 
 // Random returns any row.

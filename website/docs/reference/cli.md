@@ -25,6 +25,7 @@ Every command takes `-output text` (the default) or `-output json`. `run` and `d
 | `diagnose` | Print environment info, or explain a JSON report. |
 | `compare` | Compare a candidate report with a baseline. |
 | `merge` | Combine JSON reports from several machines into one report. |
+| `coordinate` | Run one test from several workers at once, and merge their numbers. |
 | `protocols` | List the supported protocols, with their options. |
 | `init` | Set up the MCP server and agent rules for this project. |
 | `doctor` | Check that VegaLoad is installed and wired up. |
@@ -38,9 +39,9 @@ Every command takes `-output text` (the default) or `-output json`. `run` and `d
 | Code | `run` | Other commands |
 | --- | --- | --- |
 | 0 | The run finished. Thresholds, if any, passed. | Success. |
-| 1 | | `validate`: the scenario is not valid. `compare`: a regression. `merge`: a report cannot be read or merged. `doctor`: a check failed. `init -status`: something is missing. |
-| 2 | VegaLoad refused to start, for example a host that is not allowed. | `validate`, `merge`: bad usage. |
-| 3 | A threshold or the baseline gate was breached. | `merge`: the merged result breached a threshold. |
+| 1 | A worker of `coordinate` could not join, lost the coordinator, or its run failed. | `validate`: the scenario is not valid. `compare`: a regression. `merge`: a report cannot be read or merged. `coordinate`: a worker failed, did not join, or went silent. `doctor`: a check failed. `init -status`: something is missing. |
+| 2 | VegaLoad refused to start, for example a host that is not allowed. | `validate`, `merge`, `coordinate`: bad usage. |
+| 3 | A threshold or the baseline gate was breached. | `merge`, `coordinate`: the merged result breached a threshold. |
 
 A run with no threshold exits 0 even if every call failed. See [Troubleshooting](../help/troubleshooting.md).
 
@@ -76,7 +77,7 @@ Give a scenario file, or give `-target` and `-protocol` for a protocol-direct ru
 | `-duration` | Run length for `fixed-vus` and `constant-arrival-rate`. Default `10s`. |
 | `-stages` | Stages for `ramp`, `step` and `ramping-arrival-rate`, as `target:duration` pairs, for example `10:30s,0:10s`. The target is a VU count for `ramp` and `step`, and iterations per second for `ramping-arrival-rate`. |
 | `-rate` | Iterations per second, for `constant-arrival-rate`. For `ramping-arrival-rate` it is the rate the first stage starts from (default `0`). |
-| `-max-vus` | Most users that may run at once, for `constant-arrival-rate` and `ramping-arrival-rate`. |
+| `-max-vus` | Most users that may run at once, for `constant-arrival-rate` and `ramping-arrival-rate`. A split arrival-rate test requires at least one per worker. |
 
 ### Pass and fail
 
@@ -147,6 +148,18 @@ A flag wins over its variable. The live view sends the run's numbers, thresholds
 | `-trigger` | What started the run, as recorded in the audit log. Default `cli`. |
 
 See [Safety](../ai-agents/safety.md).
+
+### Split across workers
+
+| Flag | Meaning |
+| --- | --- |
+| `-coordinator` | Join the `vegaload coordinate` at this address (`http://host:port`) as one of its workers. The coordinator gives this worker its share, starts every worker at once, can stop them all, and judges thresholds on the merged numbers. The token comes from `VEGALOAD_COORDINATOR_TOKEN`. |
+| `-worker-name` | With `-coordinator`: this worker's name, unique in the run. Default: the host name and the process id. |
+| `-join-timeout` | With `-coordinator`: how long to wait for the coordinator and the other workers. Default `5m`. |
+| `-segment` | Run only this worker's share of the load, as `i/n` (worker `i` of `n`, from 1), when you split a test by hand. Merge the `-out` reports with `vegaload merge`. |
+| `-start-at` | Wait until this time (RFC 3339, for example `2026-12-01T10:00:00Z`) before sending load, so workers split with `-segment` start together. At most 24 hours ahead. |
+
+A worker runs its share of the load. VUs, `-stages` targets and `-max-vus` are divided so the shares add up to the whole. `-rate` is divided evenly. A split arrival-rate test needs an explicit `-max-vus` of at least the worker count. Each worker takes every n-th row of a `-data` file and wraps within its own rows; the file needs at least one row per worker. The safety caps judge the whole test, not one worker's share. A worker does not take `-threshold`, `-thresholds`, `-abort-on-breach` or `-baseline`, because it sees only its part of the load: give them to `coordinate` or `merge`. See [Split a test across workers](../guides/split-a-test.md).
 
 ## `validate`
 
@@ -221,6 +234,31 @@ Combines two or more JSON reports from `run -out` into one report. Use it for ru
 | `-output` | `text` or `json`. |
 
 See [Merge results from several machines](../guides/merge-results.md).
+
+## `coordinate`
+
+```
+vegaload coordinate -workers N [flags]
+```
+
+Runs one load test from N workers at once. Each worker is `vegaload run -coordinator http://HOST:PORT` with the same scenario, data files, target and load shape. A worker started with other settings is refused, and the run fails. The run starts when all N workers have joined. Once a second, each worker sends its numbers. At the end it sends its report, and `coordinate` merges them the same way `merge` does. If a worker fails or sends nothing for `-worker-silence`, every worker is stopped and the run fails with exit 1.
+
+| Flag | Meaning |
+| --- | --- |
+| `-workers` | How many workers send the test. Required. |
+| `-listen` | Address to listen on. Default `127.0.0.1:7090`, loopback only. Use `:7090` to reach it from other machines or pods. |
+| `-join-timeout` | How long to wait for every worker to join. Default `5m`. |
+| `-worker-silence` | A running worker that sends nothing for this long fails the run. Default `15s`. |
+| `-threshold` | A limit on the merged numbers, with the same syntax as `run`. Repeat the flag. A breach exits 3. |
+| `-thresholds` | A JSON file of thresholds, the same format as `run`. |
+| `-abort-on-breach` | Stop every worker as soon as a threshold is broken beyond recovery on the merged numbers. |
+| `-abort-grace` | With `-abort-on-breach`: the warm-up in which statistics are not judged. |
+| `-out` | Write the merged JSON report to this path. |
+| `-report` | Also write an HTML report of the merged result. |
+| `-junit` | Also write a JUnit XML file of the merged result. |
+| `-output` | `text` or `json`. |
+
+Set the same `VEGALOAD_COORDINATOR_TOKEN` for the coordinator and every worker. Without it, any process that can reach the address can join. The token is never a flag, so it is not in a process list. See [Split a test across workers](../guides/split-a-test.md).
 
 ## `diagnose`
 

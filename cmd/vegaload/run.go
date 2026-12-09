@@ -57,6 +57,7 @@ import (
 	"github.com/vegaload/vegaload/internal/scripting/netapi"
 	"github.com/vegaload/vegaload/internal/scripting/python"
 	"github.com/vegaload/vegaload/internal/secrets"
+	"github.com/vegaload/vegaload/internal/segment"
 	"github.com/vegaload/vegaload/internal/threshold"
 	"github.com/vegaload/vegaload/internal/urlname"
 )
@@ -206,6 +207,19 @@ type runConfig struct {
 	// nil when the run is not streamed, and then nothing streams.
 	Stream runStream
 	stream *streaming
+
+	// A test split across workers (distributed.go). Segment is this
+	// worker's share, set by -segment or by the coordinator; its zero value
+	// is the whole test. StartAt is -start-at. Coordinator is -coordinator,
+	// and worker is the link to it once joined.
+	Segment     segment.Segment
+	StartAt     time.Time
+	Coordinator string
+	WorkerName  string
+	JoinTimeout time.Duration
+	worker      *workerLink
+	// scriptSets are a scenario's data files, so a split can partition them.
+	scriptSets map[string]*inputs.Set
 }
 
 // parseRunArgs parses run's flags into a runConfig. It returns a usage
@@ -230,7 +244,7 @@ func parseRunArgs(args []string) (*runConfig, error) {
 	fs.DurationVar(&cfg.Duration, "duration", 10*time.Second, "run duration (fixed-vus, constant-arrival-rate)")
 	fs.StringVar(&stagesRaw, "stages", "", "comma-separated target:duration stages for ramp/step, e.g. 10:30s,0:10s")
 	fs.Float64Var(&cfg.Rate, "rate", 0, "iterations per second (constant-arrival-rate); the starting rate of -stages for ramping-arrival-rate (default 0)")
-	fs.IntVar(&cfg.MaxVUs, "max-vus", 0, "max concurrent VUs (constant-arrival-rate, ramping-arrival-rate)")
+	fs.IntVar(&cfg.MaxVUs, "max-vus", 0, "max concurrent VUs (constant-arrival-rate, ramping-arrival-rate); must be at least the worker count for a split arrival-rate test")
 	fs.StringVar(&cfg.Target.URL, "target", "", "target URL or host:port (protocol-direct mode; omit if a scenario file is given)")
 	fs.StringVar(&cfg.Protocol, "protocol", "", protocolList()+" (protocol-direct mode)")
 	fs.StringVar(&method, "method", "", "HTTP verb, or the full gRPC method (e.g. /package.Service/Method)")
@@ -282,6 +296,10 @@ func parseRunArgs(args []string) (*runConfig, error) {
 	// FR-CLI-17: data files and environment variables for scripts.
 	var scriptInputs scriptInputFlags
 	scriptInputs.register(fs)
+
+	// A test split across several workers.
+	var dist distFlags
+	dist.register(fs)
 
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "Usage: vegaload run [flags] [scenario-file]")
@@ -377,6 +395,9 @@ func parseRunArgs(args []string) (*runConfig, error) {
 	}
 
 	if err := scriptInputs.resolve(cfg); err != nil {
+		return nil, err
+	}
+	if err := dist.resolve(cfg); err != nil {
 		return nil, err
 	}
 
@@ -860,10 +881,17 @@ func runScenarioWithCollector(cfg *runConfig, collector *report.Collector) (*rep
 		}()
 		stopWatcher = func() { close(stop); <-watcherDone }
 	}
+	stopFollow := func() {}
+	if cfg.worker != nil {
+		stopFollow = cfg.worker.follow(cancel, func(elapsed time.Duration) *report.Result {
+			return collector.Finish(ex.Name(), elapsed)
+		}, start)
+	}
 	gen := startGenerator()
 	runErr := ex.Run(ctx, iter, collector)
 	genStats := gen.Stop()
 	stopWatcher()
+	stopFollow()
 	if runErr != nil {
 		return nil, runErr
 	}
@@ -999,6 +1027,19 @@ func cmdRun(args []string) int {
 		abortNote(os.Stderr, cfg.Thresholds)
 	}
 
+	// A worker of a split test: the safety caps above judged the whole test,
+	// and this process now runs its share of it. A worker shows no live view
+	// of its own part unless asked with -live.
+	if cfg.Coordinator != "" && !cfg.Stream.liveOn {
+		cfg.Stream.noLive = true
+	}
+	if cfg.Segment.Split() {
+		if err := applySegment(cfg, cfg.Segment); err != nil {
+			fmt.Fprintf(os.Stderr, "vegaload run: -segment: %v\n", err)
+			return 2
+		}
+	}
+
 	// The stream and the live view, when there is one. A destination that
 	// breaks a rule stops the run before it starts.
 	st, err := cfg.Stream.setup(cfg.NoOpen)
@@ -1014,7 +1055,21 @@ func cmdRun(args []string) int {
 		}
 		st.watchSignals()
 	}
+	if cfg.Coordinator != "" {
+		if code, ok := joinCoordinator(cfg, os.Stderr); !ok {
+			out.reason = "the worker could not join the coordinator"
+			st.end(cfg, &out, code)
+			return code
+		}
+	}
+	if cfg.Segment.Split() && cfg.OutputMode == "text" {
+		fmt.Fprintf(os.Stderr, "vegaload run: worker %s of a split test\n", cfg.Segment)
+	}
+	waitForStart(cfg, os.Stderr)
 	code := executeRun(cfg, &out)
+	if cfg.worker != nil {
+		code = cfg.worker.finish(&out, code, os.Stderr)
+	}
 	st.end(cfg, &out, code)
 	return code
 }

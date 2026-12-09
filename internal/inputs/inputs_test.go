@@ -82,6 +82,24 @@ func TestSet_NextIsInOrderAndWraps(t *testing.T) {
 	}
 }
 
+func TestSet_PartitionTakesEveryNthRow(t *testing.T) {
+	body := "n\n1\n2\n3\n4\n5\n6\n7\n"
+	// Each worker wraps within its own rows, including when the file's row
+	// count is not divisible by the worker count.
+	want := map[uint64]string{0: "1471", 1: "2525", 2: "3636"}
+	for offset, w := range want {
+		s, _ := LoadSet("u", write(t, "u.csv", body))
+		s.Partition(offset, 3)
+		var got []string
+		for i := 0; i < 4; i++ {
+			got = append(got, s.Next()["n"].(string))
+		}
+		if strings.Join(got, "") != w {
+			t.Fatalf("offset %d: got %v, want %s", offset, got, w)
+		}
+	}
+}
+
 func TestSet_NextGivesEachCallerADifferentRow(t *testing.T) {
 	var sb strings.Builder
 	sb.WriteString("n\n")

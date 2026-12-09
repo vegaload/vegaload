@@ -52,6 +52,7 @@ func (f *scriptInputFlags) resolve(cfg *runConfig) error {
 		if err != nil {
 			return err
 		}
+		cfg.scriptSets = sets
 		if in := inputs.New(env, sets); in != nil {
 			cfg.Inputs = in // not assigned when nil: a nil *Inputs inside the interface would not compare equal to nil
 		}

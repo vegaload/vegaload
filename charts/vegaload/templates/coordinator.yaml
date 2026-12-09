@@ -1,0 +1,52 @@
+{{- if include "vegaload.distributed" . }}
+{{- include "vegaload.validate" . -}}
+# The shared token between the coordinator and its workers, new for every
+# revision. A worker without it cannot join the run.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "vegaload.coordinatorName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vegaload.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  token: {{ randAlphaNum 32 | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "vegaload.coordinatorName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vegaload.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: coordinator
+    vegaload.io/revision: {{ .Release.Revision | quote }}
+  ports:
+    - name: coordinator
+      port: {{ int .Values.distributed.port }}
+      targetPort: coordinator
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # The coordinator's log has the merged summary of every worker, and its exit
+  # code is the test's verdict.
+  name: {{ include "vegaload.fullname" . }}-{{ .Release.Revision }}-coordinator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vegaload.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/resource-policy": keep
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds }}
+  {{- if .Values.ttlSecondsAfterFinished }}
+  ttlSecondsAfterFinished: {{ .Values.ttlSecondsAfterFinished }}
+  {{- end }}
+  template:
+    {{- include "vegaload.podTemplate" (dict "root" . "role" "coordinator") | nindent 4 }}
+{{- end }}

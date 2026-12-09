@@ -23,8 +23,10 @@ run:
   duration: ""      # for example 30s or 5m
   stages: ""        # target:duration pairs, for example "10:30s,0:10s"
   rate: 0           # requests per second, for constant-arrival-rate
-  maxVUs: 0
+  maxVUs: 0           # split arrival-rate tests need at least one per worker
   thresholds: []    # for example ["p95 < 300ms", "error_rate < 1%"]
+  # Stop the run as soon as a threshold is broken beyond recovery.
+  abortOnBreach: false
   # Extra hosts the run may call. The target's own host is always allowed.
   # A scenario file usually needs the hosts it calls listed here.
   allowTargets: []
@@ -34,6 +36,22 @@ run:
 # image has no Python.
 scenario: ""
 scenarioFileName: scenario.vl.js
+
+# Split the test across several worker pods. 0 runs it in one pod. With N
+# workers, the chart adds a coordinator Job and its Service: the coordinator
+# gives each worker its share of the load (VUs, stage targets, rate and
+# max-vus are divided; each worker takes every N-th data row), starts them
+# all at once, judges run.thresholds on the merged numbers, and prints the
+# merged summary in its log. Its exit code is the test's verdict.
+distributed:
+  workers: 0
+  port: 7090
+  # How long workers and coordinator wait for every worker to start.
+  joinTimeout: 5m
+  # Spread the workers over nodes when the cluster can.
+  spreadWorkers: true
+  # The coordinator only merges numbers; it needs little.
+  coordinatorResources: {}
 
 # Stop the Job after this many seconds.
 activeDeadlineSeconds: 3600
