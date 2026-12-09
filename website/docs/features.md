@@ -83,7 +83,7 @@ Run `vegaload protocols` to see the list, with the options and an example for ea
 | --- | --- | --- |
 | One static binary | Linux, macOS and Windows. No runtime to install. Python scenarios need a local `python3` | Available |
 | Docker image | `ghcr.io/vegaload/vegaload` for `linux/amd64` and `linux/arm64` | Available |
-| Kubernetes | A Helm chart runs one test as a Kubernetes Job, with no custom resource | Available |
+| Kubernetes | A Helm chart runs one test as a Kubernetes Job, or across several worker pods, with no custom resource | Available |
 | GitHub Action | Run a test in a workflow | Available |
 | Homebrew | `brew install vegaload/tap/vegaload` | Available |
 
@@ -91,7 +91,8 @@ Run `vegaload protocols` to see the list, with the options and an example for ea
 
 | Feature | What it does | Status |
 | --- | --- | --- |
-| Distributed load generation | Run one test from many machines | Not built in. Planned through Harness Resilience Testing |
+| Distributed load generation | `vegaload coordinate` runs one test from many paused workers: each takes its share of the load, the coordinator starts them together and stops them all on a failure or a broken threshold, and merges their numbers | Available |
+| Split by hand | `run -segment i/n -start-at TIME`, then `vegaload merge` | Available |
 | Move a test to Harness | One command moves a test to Harness Resilience Testing. Your local test and report stay as they are | Planned |
 
 ## Open source

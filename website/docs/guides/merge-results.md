@@ -6,6 +6,8 @@ sidebar_position: 19
 
 # Merge results from several machines
 
+To split one test across workers and have the reports merged for you, see [Split a test across workers](./split-a-test.md). This page is for reports you collect yourself.
+
 One machine may not be able to send all the load you need. Run VegaLoad on several machines at the same time, each with `-out`:
 
 ```

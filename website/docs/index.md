@@ -43,4 +43,4 @@ VegaLoad is not the only good load testing tool. [Compare VegaLoad](/compare) wi
 
 ## Open source
 
-VegaLoad is open source under the Apache License 2.0. It is sponsored by Harness. When you need distributed load, shared history and chaos probes across a team, [Harness Resilience Testing](https://www.harness.io/products/resilience-testing) is the next step. A one-command move from VegaLoad to Harness is planned. It is not released yet.
+VegaLoad is open source under the Apache License 2.0. It is sponsored by Harness. When you need managed load infrastructure, shared history and chaos probes across a team, [Harness Resilience Testing](https://www.harness.io/products/resilience-testing) is the next step. A one-command move from VegaLoad to Harness is planned. It is not released yet.

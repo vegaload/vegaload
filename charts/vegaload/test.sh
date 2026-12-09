@@ -56,6 +56,47 @@ for kind in ClusterRole Role RoleBinding CustomResourceDefinition ServiceAccount
   expect_lacks "no $kind is created" "kind: $kind" -- "${direct[@]}"
 done
 
+dist=("${direct[@]}" --set distributed.workers=3 --set run.vus=9)
+
+expect_lacks "one pod by default: no coordinator"   'coordinate' -- "${direct[@]}"
+expect_lacks "one pod by default: no Service"       'kind: Service' -- "${direct[@]}"
+expect_has   "abortOnBreach becomes a flag"         '- -abort-on-breach' -- "${direct[@]}" --set 'run.thresholds={failed < 5}' --set run.abortOnBreach=true
+expect_has   "distributed: a controller Job"        'name: t-vegaload-1-coordinator' -- "${dist[@]}"
+expect_has   "distributed: a workers Job"           'name: t-vegaload-1-workers' -- "${dist[@]}"
+expect_has   "distributed: every worker at once"    'parallelism: 3' -- "${dist[@]}"
+expect_has   "distributed: an indexed Job"          'completionMode: Indexed' -- "${dist[@]}"
+expect_has   "distributed: a headless Service"      'clusterIP: None' -- "${dist[@]}"
+expect_has   "distributed: workers are found before they are ready" 'publishNotReadyAddresses: true' -- "${dist[@]}"
+expect_has   "distributed: workers get a subdomain" 'subdomain: t-vegaload-ctl-1' -- "${dist[@]}"
+expect_has   "distributed: a token Secret"          'kind: Secret' -- "${dist[@]}"
+expect_has   "distributed: segment from the pod index" '"env:JOB_COMPLETION_INDEX/3"' -- "${dist[@]}"
+expect_has   "distributed: workers wait paused"     '- -paused' -- "${dist[@]}"
+expect_has   "distributed: the controller knows worker 0" '"http://t-vegaload-1-workers-0.t-vegaload-ctl-1.perf.svc:7091"' -- "${dist[@]}"
+expect_has   "distributed: the controller knows worker 2" '"http://t-vegaload-1-workers-2.t-vegaload-ctl-1.perf.svc:7091"' -- "${dist[@]}"
+expect_lacks "distributed: no fourth worker"        'workers-3' -- "${dist[@]}"
+expect_has   "distributed: the controller runs coordinate" '- coordinate' -- "${dist[@]}"
+expect_has   "distributed: workers spread over nodes" 'topologyKey: kubernetes.io/hostname' -- "${dist[@]}"
+expect_has   "distributed: the token is in the env"  'name: VEGALOAD_CONTROL_TOKEN' -- "${dist[@]}"
+expect_has   "distributed: workers expose the control port" 'containerPort: 7091' -- "${dist[@]}"
+# Thresholds are judged once, by the controller, on the merged numbers.
+if out=$(render "${dist[@]}" --set 'run.thresholds={p95 < 300ms}'); then
+  workers=$(awk '/name: t-vegaload-1-workers/,0' <<<"$out")
+  coordinator=$(awk '/name: t-vegaload-1-coordinator/,/name: t-vegaload-1-workers/' <<<"$out")
+  if grep -Fq -- '"p95 < 300ms"' <<<"$coordinator"; then ok "distributed: the controller judges thresholds"; else bad "distributed: the controller judges thresholds"; fi
+  if grep -Fq -- '- -threshold' <<<"$workers"; then bad "distributed: workers get no thresholds"; else ok "distributed: workers get no thresholds"; fi
+else
+  bad "distributed with thresholds did not render"
+fi
+expect_has   "distributed scenario mounts on workers" '"/scenario/scenario.vl.js"' -- --set scenario='x' --set distributed.workers=2
+
+for kind in ClusterRole Role RoleBinding CustomResourceDefinition ServiceAccount Deployment; do
+  expect_lacks "distributed: no $kind is created" "kind: $kind" -- "${dist[@]}"
+done
+
+expect_error "distributed arrival rate needs maxVUs" 'run.maxVUs must be at least distributed.workers' -- "${direct[@]}" --set distributed.workers=3 --set run.executor=constant-arrival-rate --set run.rate=10 --set run.maxVUs=2
+expect_has   "distributed arrival rate accepts enough maxVUs" '- -max-vus' -- "${direct[@]}" --set distributed.workers=3 --set run.executor=constant-arrival-rate --set run.rate=10 --set run.maxVUs=3
+expect_error "negative workers is an error"         'distributed.workers must be' -- "${direct[@]}" --set distributed.workers=-1
+expect_error "abortOnBreach needs thresholds"       'run.abortOnBreach needs' -- "${direct[@]}" --set run.abortOnBreach=true
 expect_error "nothing to run is an error"           'Nothing to run' --
 expect_error "target without protocol is an error"  'Nothing to run' -- --set run.target=http://x
 expect_error "scenario and target together"         'not both' -- "${direct[@]}" --set scenario=x

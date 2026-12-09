@@ -28,6 +28,6 @@ sidebar_position: 2
 
 **A platform or SRE engineer** adds a threshold to CI, and gets an exit code and a report on every run.
 
-**A team that grows** moves to Harness Resilience Testing for shared history, distributed load and chaos probes.
+**A team that grows** moves to Harness Resilience Testing for managed load infrastructure, shared history and chaos probes.
 
 Not sure? Read [Compare VegaLoad](/compare), or go to [Install](/get-started/install) and try it. It takes a few minutes.

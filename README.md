@@ -1569,6 +1569,49 @@ report from an older version has no histograms (no `schema` field), so its
 percentiles cannot be combined correctly. `merge` refuses it with exit 1. Run
 it again with this version.
 
+### 6. Split one test across workers
+
+`merge` combines runs you started yourself. `vegaload coordinate` runs the
+whole thing: each worker waits paused with its own share of the load, and the
+coordinator starts them all at once, stops them all if one fails, and judges
+thresholds on the merged numbers while the run goes on. Workers and the
+coordinator may start in any order.
+
+On each of three machines, with the same token:
+
+```
+export VEGALOAD_CONTROL_TOKEN=$(openssl rand -hex 16)
+./vegaload run -segment 1/3 -paused -control :7091 \
+  -target http://orders.internal:8080/widgets -protocol http1 -vus 300 -duration 10m
+```
+
+Then give the coordinator every worker's address (`-segment 2/3` and `3/3` on
+the others):
+
+```
+./vegaload coordinate -worker http://m1:7091 -worker http://m2:7091 -worker http://m3:7091 \
+  -threshold "p95 < 300ms" -out merged.json
+```
+
+Give every worker the whole test (300 VUs here). VUs, `-stages` targets and
+`-max-vus` are divided so the shares add up to the whole, and `-rate` is
+divided evenly. A split arrival-rate test needs an explicit `-max-vus` of at
+least the worker count; otherwise each worker's default would change the
+whole test's concurrency limit. Each worker takes every n-th row of a
+`-data` file and wraps within its own rows, so the file needs at least one
+row per worker. A worker started with a different scenario, data or load
+shape is refused. A worker
+does not take `-threshold` or `-abort-on-breach`: give them to `coordinate`,
+which also takes `-abort-on-breach` to stop every worker early. The
+coordinator exits 0, 1 (a worker failed, restarted, was not ready, or went
+silent for `-worker-silence`), 2 or 3, like `run`. A coordinator that dies can
+be run again: it reads each worker's state and picks up the run.
+
+A worker's control API listens on `-control`. Without
+`VEGALOAD_CONTROL_TOKEN`, any process that can reach it can start and stop the
+worker, and it warns. Without a coordinator, split a test by hand with `run -segment i/n
+-start-at TIME` on each machine, then `merge` the `-out` reports.
+
 Percentiles in every report come from these histograms, so memory stays flat
 on a long run. They are within 2.5% of the exact value for calls slower than
 0.5 ms; min, max and mean are exact. `vegaload run -exact-percentiles` keeps
@@ -2240,7 +2283,9 @@ From v0.7.0, you can install the chart without a
 clone: `helm install smoke oci://ghcr.io/vegaload/charts/vegaload --version <version> ...`.
 
 A scenario file works too: `--set-file scenario=./checkout.vl.js`. A broken
-threshold fails the Job. See the chart's README. For plain `kubectl`, use
+threshold fails the Job. Add `--set distributed.workers=6` to split the test
+across 6 worker pods with a coordinator Job; its log has the
+merged summary and its exit code is the verdict. See the chart's README. For plain `kubectl`, use
 [`examples/k8s/job.yaml`](./examples/k8s/job.yaml).
 
 ## Use in GitHub Actions

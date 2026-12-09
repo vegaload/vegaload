@@ -21,7 +21,7 @@ Locust is an open source tool where you write your tests as plain Python. It has
 | Protocols | 14 built in: HTTP/1.1, HTTP/2, gRPC, WebSocket, MQTT, Kafka, PostgreSQL, MySQL, Redis, RabbitMQ, FTP, SFTP, TCP, UDP | Mainly HTTP. Other protocols by writing a custom client |
 | Pass or fail limits | `-threshold`, checks and `-baseline`. A breach exits 3 | Exit code 1 if any request failed. To fail on slow responses, set the exit code from a short snippet in the locustfile |
 | Reports | Self-contained HTML, JSON and JUnit XML | A live web UI. `--html` writes an HTML report to a file |
-| Distributed load | Not built in. A Helm chart runs one test as a Kubernetes Job. Distributed load through Harness Resilience Testing is planned | One master and many workers (`--master`, `--worker`). One process uses one core, so you run one worker per core |
+| Distributed load | Built in. `vegaload coordinate` splits one test across N paused workers (`vegaload run -segment i/n -paused`), starts them together and judges thresholds on the merged numbers. The Helm chart runs it on Kubernetes pods with `distributed.workers`, with no CRD or Role | One master and many workers (`--master`, `--worker`). One process uses one core, so you run one worker per core |
 | AI agents and MCP | MCP server in the same binary with 9 tools. `vegaload init` sets up Cursor and Claude Code. Host allow-list and audit log | We did not find an official MCP server. A community-built one exists |
 | License | Apache 2.0 | MIT |
 | Import and recording | OpenAPI (`vegaload new -from-openapi`) and HAR (`vegaload import har`). JMeter and k6 import are planned | Not covered here |
