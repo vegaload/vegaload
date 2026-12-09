@@ -39,9 +39,10 @@ Every command takes `-output text` (the default) or `-output json`. `run` and `d
 | Code | `run` | Other commands |
 | --- | --- | --- |
 | 0 | The run finished. Thresholds, if any, passed. | Success. |
-| 1 | `coordinate`: a worker failed, restarted, was not ready in time or was lost, so the run failed. | `validate`: the scenario is not valid. `compare`: a regression. `merge`: a report cannot be read or merged. `coordinate`: a worker failed, did not join, or went silent. `doctor`: a check failed. `init -status`: something is missing. |
+| 1 | | `validate`: the scenario is not valid. `compare`: a regression. `merge`: a report cannot be read or merged. `coordinate`: a worker failed, restarted, was not ready in time or was lost, so the run failed. `doctor`: a check failed. `init -status`: something is missing. |
 | 2 | VegaLoad refused to start, for example a host that is not allowed. | `validate`, `merge`, `coordinate`: bad usage. |
 | 3 | A threshold or the baseline gate was breached. | `merge`, `coordinate`: the merged result breached a threshold. |
+| 130, 143 | Stopped by Ctrl-C (130) or SIGTERM (143). The load stops and a scenario's `teardown` runs first. The numbers so far are still written to `-out` and the HTML report, marked `interrupted`, and no threshold or baseline is judged. A second Ctrl-C quits at once, and writes nothing. | `coordinate`: Ctrl-C stops every worker (130); SIGTERM leaves the workers running for another coordinator (143). |
 
 A run with no threshold exits 0 even if every call failed. See [Troubleshooting](../help/troubleshooting.md).
 
@@ -52,6 +53,8 @@ vegaload run [flags] [scenario-file]
 ```
 
 Give a scenario file, or give `-target` and `-protocol` for a protocol-direct run.
+
+A scenario file can set `executor`, `vus`, `duration`, `stages`, `rate`, `maxVUs`, `timeout` and `thresholds` in its own options. A flag you give wins over the option. See [Options in the file](../guides/scenarios.md#options-in-the-file).
 
 ### Target and request
 
@@ -67,6 +70,7 @@ Give a scenario file, or give `-target` and `-protocol` for a protocol-direct ru
 | `-timeout` | Time limit for each request: each `-protocol` call, or each call a scenario makes. A request that runs out of time fails with the reason `timeout`. Default `30s`. |
 | `-no-connection-reuse` | Open a new connection for every HTTP request, in a scenario and in `-protocol http1` or `http2`, instead of keeping connections open between requests. Use it to measure connection setup on purpose. |
 | `-no-url-grouping` | Keep each HTTP call's URL path as written in its endpoint row. By default a path part that is all digits, a UUID or 16 or more hex digits becomes `{id}`, so `/users/1` and `/users/2` share the row `GET /users/{id}`. For a scenario's HTTP calls and `-protocol http1` or `http2`. See [Endpoint rows](../guides/http.md#endpoint-rows). |
+| `-no-cookies` | Turn off each scenario VU's cookie jar. By default a cookie a server sets is sent back on that VU's later calls, and the jar is emptied at the start of each iteration. Scenario files only. See [Cookies](../guides/scenarios.md#cookies). |
 
 ### Load shape
 
@@ -135,6 +139,13 @@ To share one live view project with litmus-lite (a load run and a chaos run on o
 
 A flag wins over its variable. The live view sends the run's numbers, thresholds, step and protocol names, labels and the target (without credentials) to the service. It never sends headers, bodies, options, environment values, secrets or data. Turn it off with `-no-live` or `VEGALOAD_LIVE=off`.
 
+### Stats endpoint
+
+| Flag | Meaning |
+| --- | --- |
+| `-stats-addr` | Serve the run's cumulative numbers as JSON at `http://ADDR/stats`, in the shape of the Harness k6 stats sidecar, and `{"ok":true}` at `/healthz`. A bare port such as `9093` and `127.0.0.1:9093` listen on this machine only. `:9093` listens on every interface. The server starts before the load and sends nothing anywhere. An address that is taken stops the run with exit code 2. See [Stats endpoint](../guides/stats-endpoint.md). |
+| `-stats-linger` | With `-stats-addr`: keep serving the final numbers this long after the run, for example `30s`, then exit. Ctrl-C stops it early. Default `0`. |
+
 ### Safety
 
 | Flag | Meaning |
@@ -168,7 +179,7 @@ A worker runs its share of the load. VUs, `-stages` targets and `-max-vus` are d
 vegaload validate [flags] <scenario-file>
 ```
 
-Runs the scenario once, with one user and one iteration. It makes real network calls and follows the same host rules as `run`. Flags: `-allow-target`, `-yes`, `-audit-log`, `-data`, `-data-pick`, `-env`, `-secret-env`, `-timeout` (default `30s`), `-trigger`, `-output`.
+Runs the scenario once, with one user: its `setup`, one iteration with what setup returned, then its `teardown`. It also checks the scenario's options. It makes real network calls and follows the same host rules as `run`. Flags: `-allow-target`, `-yes`, `-audit-log`, `-data`, `-data-pick`, `-env`, `-secret-env`, `-timeout` (default `30s`), `-trigger`, `-output`.
 
 ## `new`
 
@@ -196,6 +207,7 @@ vegaload import har <recording.har> [flags]
 | `-include-static` | Keep images, fonts, style sheets and scripts. |
 | `-include-third-party` | Keep requests to other sites. |
 | `-max` | Stop after this many requests. |
+| `-think-time` | The `sleep()` between requests: `none`, `recorded` (default: the gaps in the recording), `capped:5s` (recorded, at most 5s) or `fixed:1s` (1s each time). Gaps under 10ms are not written. |
 | `-force` | Overwrite the scenario file if it exists. |
 | `-output` | `text` or `json`. |
 

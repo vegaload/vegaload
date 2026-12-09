@@ -19,9 +19,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"sort"
-	"syscall"
 	"time"
 
 	"github.com/vegaload/vegaload/internal/control"
@@ -234,6 +232,7 @@ func fingerprint(cfg *runConfig) (string, error) {
 type workerLink struct {
 	w    *control.Worker
 	hold time.Duration
+	ctx  context.Context //nolint:containedctx // the run's own lifetime: a signal ends the hold
 }
 
 // startWorker serves the control API, marks cfg's worker ready, and waits to
@@ -255,20 +254,27 @@ func startWorker(cfg *runConfig, fp string, stderr io.Writer) (int, bool) {
 	if os.Getenv(control.TokenEnv) == "" {
 		fmt.Fprintf(stderr, "vegaload run: warning: %s is not set, so any process that can reach %s can start and stop this worker\n", control.TokenEnv, ln.Addr())
 	}
-	// A signal ends the worker the way a controller's stop would.
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	// Ctrl-C or SIGTERM (cfg.runCtx, see signals.go) ends the worker the
+	// way a controller's stop would, so the controller hears of it.
+	runCtx := cfg.runCtx
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
+	quit := make(chan struct{})
+	defer close(quit)
 	go func() {
-		if sig, ok := <-sigs; ok {
-			w.Stop("the worker received "+sig.String(), true)
+		select {
+		case <-runCtx.Done():
+			w.Stop("the worker was interrupted", true)
+		case <-quit:
 		}
 	}()
 	w.Ready()
-	cfg.worker = &workerLink{w: w, hold: cfg.Hold}
+	cfg.worker = &workerLink{w: w, hold: cfg.Hold, ctx: runCtx}
 	if cfg.OutputMode == "text" {
 		fmt.Fprintf(stderr, "vegaload run: worker %s ready on %s; waiting to be started\n", cfg.Segment, ln.Addr())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.StartTimeout)
+	ctx, cancel := context.WithTimeout(runCtx, cfg.StartTimeout)
 	defer cancel()
 	at, err := w.WaitStart(ctx)
 	switch {
@@ -330,10 +336,17 @@ func (l *workerLink) finish(out *runOutcome, code int, stderr io.Writer) int {
 		errText = fmt.Sprintf("the run ended with exit code %d and no report", code)
 	}
 	l.w.Finish(body, errText)
-	ctx, cancel := context.WithTimeout(context.Background(), l.hold)
+	// After a signal the worker has little time (Kubernetes gives a pod 30
+	// seconds), so it stays just long enough for the coordinator to read
+	// that it failed.
+	hold := l.hold
+	if l.ctx.Err() != nil && hold > 5*time.Second {
+		hold = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hold)
 	defer cancel()
-	if !l.w.WaitRelease(ctx) {
-		fmt.Fprintf(stderr, "vegaload run: nobody released this worker within %s; exiting\n", l.hold)
+	if !l.w.WaitRelease(ctx) && l.ctx.Err() == nil {
+		fmt.Fprintf(stderr, "vegaload run: nobody released this worker within %s; exiting\n", hold)
 	}
 	reason, failed, ok := l.w.Stopped()
 	switch {
