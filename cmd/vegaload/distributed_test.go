@@ -2,21 +2,19 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/vegaload/vegaload/internal/coord"
 	"github.com/vegaload/vegaload/internal/engine"
 	"github.com/vegaload/vegaload/internal/inputs"
 	"github.com/vegaload/vegaload/internal/report"
@@ -28,15 +26,17 @@ var directArgs = []string{"-target", "http://127.0.0.1:1", "-protocol", "http1"}
 
 func TestParseRunArgs_DistributedFlags(t *testing.T) {
 	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	t.Setenv("POD_INDEX", "2")
 	ok := []struct {
 		name string
 		args []string
 		test func(*runConfig) bool
 	}{
 		{"segment", []string{"-segment", "2/3"}, func(c *runConfig) bool { return c.Segment == segment.Segment{Index: 2, Count: 3} }},
+		{"segment from the environment", []string{"-segment", "env:POD_INDEX/6"}, func(c *runConfig) bool { return c.Segment == segment.Segment{Index: 3, Count: 6} }},
 		{"start-at", []string{"-start-at", future}, func(c *runConfig) bool { return c.StartAt.Format(time.RFC3339) == future }},
-		{"coordinator", []string{"-coordinator", "http://c:7090", "-worker-name", "w1", "-join-timeout", "1m"}, func(c *runConfig) bool {
-			return c.Coordinator == "http://c:7090" && c.WorkerName == "w1" && c.JoinTimeout == time.Minute
+		{"paused", []string{"-segment", "1/2", "-paused", "-control", "127.0.0.1:0", "-start-timeout", "1m", "-hold", "2s"}, func(c *runConfig) bool {
+			return c.Paused && c.Control == "127.0.0.1:0" && c.StartTimeout == time.Minute && c.Hold == 2*time.Second
 		}},
 	}
 	for _, tc := range ok {
@@ -51,14 +51,14 @@ func TestParseRunArgs_DistributedFlags(t *testing.T) {
 		want string
 	}{
 		{[]string{"-segment", "4/3"}, "-segment"},
+		{[]string{"-segment", "env:NOT_SET_ANYWHERE/3"}, "not set"},
 		{[]string{"-start-at", "tomorrow"}, "RFC 3339"},
 		{[]string{"-start-at", "2001-01-01T00:00:00Z"}, "already passed"},
 		{[]string{"-start-at", time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)}, "more than"},
-		{[]string{"-worker-name", "w"}, "-worker-name needs -coordinator"},
-		{[]string{"-coordinator", "http://c", "-join-timeout", "0s"}, "-join-timeout"},
-		{[]string{"-coordinator", "http://c", "-segment", "1/2"}, "-segment and -coordinator"},
-		{[]string{"-coordinator", "http://c", "-start-at", future}, "-start-at and -coordinator"},
-		{[]string{"-coordinator", "http://c", "-threshold", "p95 < 1s"}, "vegaload coordinate"},
+		{[]string{"-paused"}, "-paused needs -segment"},
+		{[]string{"-paused", "-segment", "1/2", "-start-timeout", "0s"}, "-start-timeout"},
+		{[]string{"-paused", "-segment", "1/2", "-start-at", future}, "-start-at and -paused"},
+		{[]string{"-paused", "-segment", "1/2", "-threshold", "p95 < 1s"}, "vegaload coordinate"},
 		{[]string{"-segment", "1/2", "-threshold", "p95 < 1s"}, "vegaload merge"},
 	}
 	for _, tc := range bad {
@@ -214,12 +214,6 @@ func TestFingerprint(t *testing.T) {
 	}
 }
 
-func TestDefaultWorkerNameHasThePID(t *testing.T) {
-	if n := defaultWorkerName(); !strings.HasSuffix(n, "-"+strconv.Itoa(os.Getpid())) {
-		t.Errorf("defaultWorkerName() = %q", n)
-	}
-}
-
 func TestWaitForStart(t *testing.T) {
 	var buf bytes.Buffer
 	cfg := &runConfig{OutputMode: "text", StartAt: time.Now().Add(50 * time.Millisecond)}
@@ -246,146 +240,6 @@ func countingServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	return srv, &n
 }
 
-// startCoordinator runs coordinate() on a free loopback port and returns
-// its address and a channel with its exit code.
-func startCoordinator(t *testing.T, cfg *coordinateConfig) (string, <-chan int, *bytes.Buffer) {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.JoinTimeout == 0 {
-		cfg.JoinTimeout = 10 * time.Second
-	}
-	if cfg.Silence == 0 {
-		cfg.Silence = 10 * time.Second
-	}
-	if cfg.OutputMode == "" {
-		cfg.OutputMode = "json"
-	}
-	var stdout, stderr bytes.Buffer
-	code := make(chan int, 1)
-	go func() { code <- coordinate(cfg, ln, make(chan os.Signal), &stdout, &stderr) }()
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("coordinator stderr: %s", stderr.String())
-		}
-	})
-	return "http://" + ln.Addr().String(), code, &stdout
-}
-
-func runWorkers(t *testing.T, n int, args ...string) []int {
-	t.Helper()
-	codes := make([]int, n)
-	var wg sync.WaitGroup
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			a := append([]string{"-no-report", "-output", "json", "-audit-log", filepath.Join(t.TempDir(), "audit.log"), "-worker-name", "w" + strconv.Itoa(i)}, args...)
-			codes[i] = cmdRun(a)
-		}(i)
-	}
-	wg.Wait()
-	return codes
-}
-
-func TestCoordinate_TwoWorkersMergeAndJudge(t *testing.T) {
-	target, hits := countingServer(t)
-	out := filepath.Join(t.TempDir(), "merged.json")
-	addr, code, stdout := startCoordinator(t, &coordinateConfig{Workers: 2, OutPath: out, Thresholds: mustThresholds(t, "error_rate < 1%")})
-
-	codes := runWorkers(t, 2, "-coordinator", addr, "-target", target.URL, "-protocol", "http1", "-vus", "3", "-duration", "1500ms")
-	if codes[0] != 0 || codes[1] != 0 {
-		t.Fatalf("worker exit codes = %v", codes)
-	}
-	if c := <-code; c != 0 {
-		t.Fatalf("coordinator exit = %d", c)
-	}
-	merged, err := loadReportJSON(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A call still in flight when the run ends is not counted, so the
-	// target may have seen a few more.
-	if seen := hits.Load(); merged.MergedFrom != 2 || merged.Total == 0 || merged.Total > seen || seen-merged.Total > 50 {
-		t.Fatalf("merged %d reports with %d requests; the target saw %d", merged.MergedFrom, merged.Total, hits.Load())
-	}
-	if merged.ThresholdsPassed == nil || !*merged.ThresholdsPassed {
-		t.Fatalf("thresholds = %+v", merged.Thresholds)
-	}
-	if !strings.Contains(stdout.String(), `"merged_from":2`) {
-		t.Fatalf("-output json printed %q", stdout.String())
-	}
-}
-
-func TestCoordinate_AbortStopsEveryWorker(t *testing.T) {
-	target, _ := countingServer(t)
-	addr, code, _ := startCoordinator(t, &coordinateConfig{
-		Workers: 2, AbortOnBreach: true, Thresholds: mustThresholds(t, "total < 5"),
-	})
-	began := time.Now()
-	codes := runWorkers(t, 2, "-coordinator", addr, "-target", target.URL, "-protocol", "http1", "-vus", "2", "-duration", "30s")
-	if time.Since(began) > 15*time.Second {
-		t.Fatalf("the workers ran %s; the abort did not stop them", time.Since(began))
-	}
-	if codes[0] != 0 || codes[1] != 0 {
-		t.Fatalf("worker exit codes = %v", codes)
-	}
-	if c := <-code; c != exitThresholdsBreached {
-		t.Fatalf("coordinator exit = %d, want %d", c, exitThresholdsBreached)
-	}
-}
-
-func TestCoordinate_WorkerErrorFailsTheRun(t *testing.T) {
-	addr, code, _ := startCoordinator(t, &coordinateConfig{Workers: 2})
-	// One VU cannot be split over two workers: each worker finds out once
-	// it has its segment, and tells the coordinator.
-	codes := runWorkers(t, 2, "-coordinator", addr, "-target", "http://127.0.0.1:1", "-protocol", "http1", "-vus", "1", "-duration", "1s")
-	for _, c := range codes {
-		if c != 2 {
-			t.Fatalf("worker exit codes = %v", codes)
-		}
-	}
-	if c := <-code; c != 1 {
-		t.Fatalf("coordinator exit = %d, want 1", c)
-	}
-}
-
-func TestCoordinate_JoinTimeout(t *testing.T) {
-	_, code, _ := startCoordinator(t, &coordinateConfig{Workers: 2, JoinTimeout: 100 * time.Millisecond})
-	if c := <-code; c != 1 {
-		t.Fatalf("coordinator exit = %d, want 1", c)
-	}
-}
-
-func TestParseCoordinateArgs(t *testing.T) {
-	cfg, err := parseCoordinateArgs([]string{"-workers", "3", "-listen", ":0", "-threshold", "p95 < 1s", "-abort-on-breach", "-abort-grace", "1s", "-output", "json"})
-	if err != nil || cfg.Workers != 3 || cfg.Listen != ":0" || !cfg.AbortGraceSet || len(cfg.Thresholds) != 1 {
-		t.Fatalf("cfg = %+v, err = %v", cfg, err)
-	}
-	for _, args := range [][]string{
-		{},
-		{"-workers", "2", "scenario.js"},
-		{"-workers", "2", "-output", "jsonl"},
-		{"-workers", "2", "-join-timeout", "0s"},
-		{"-workers", "2", "-abort-on-breach"},
-		{"-workers", "2", "-abort-grace", "1s", "-threshold", "p95 < 1s"},
-		{"-workers", "2", "-threshold", "nonsense"},
-		{"-workers", "2", "-thresholds", "/does/not/exist.json"},
-	} {
-		if _, err := parseCoordinateArgs(args); err == nil {
-			t.Errorf("%v: accepted", args)
-		}
-	}
-	if c := cmdCoordinate([]string{"-workers", "0"}); c != 2 {
-		t.Errorf("cmdCoordinate -workers 0 = %d, want 2", c)
-	}
-	if c := cmdCoordinate([]string{"-workers", "1", "-listen", "not-an-address"}); c != 2 {
-		t.Errorf("cmdCoordinate bad -listen = %d, want 2", c)
-	}
-}
-
 func TestMergedSnapshot(t *testing.T) {
 	if mergedSnapshot(nil, "fixed-vus", time.Second) != nil {
 		t.Error("no snapshots merged to something")
@@ -405,40 +259,6 @@ func TestMergedSnapshot(t *testing.T) {
 	}
 }
 
-func TestWorkerLinkFinish(t *testing.T) {
-	srv := coord.NewServer(coord.Config{Workers: 1})
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-	client, _ := coord.NewClient(ts.URL, "", "w")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := client.Join(ctx, coord.JoinRequest{Fingerprint: "fp"}); err != nil {
-		t.Fatal(err)
-	}
-	var buf bytes.Buffer
-
-	l := &workerLink{client: client, reason: "a threshold was broken"}
-	if c := l.finish(&runOutcome{result: &report.Result{Schema: report.Schema}}, 0, &buf); c != 0 || !strings.Contains(buf.String(), "stopped the run early") {
-		t.Errorf("early stop: code %d, said %q", c, buf.String())
-	}
-	buf.Reset()
-	l = &workerLink{client: client, reason: "worker x failed", failed: true}
-	if c := l.finish(&runOutcome{reason: "boom"}, 1, &buf); c != 1 || !strings.Contains(buf.String(), "worker x failed") {
-		t.Errorf("failed run: code %d, said %q", c, buf.String())
-	}
-	buf.Reset()
-	l = &workerLink{client: client, lost: coord.ErrRefused}
-	if c := l.finish(&runOutcome{}, 0, &buf); c != 1 || !strings.Contains(buf.String(), "lost the coordinator") {
-		t.Errorf("lost coordinator: code %d, said %q", c, buf.String())
-	}
-	buf.Reset()
-	gone, _ := coord.NewClient(ts.URL, "", "never-joined")
-	l = &workerLink{client: gone}
-	if c := l.finish(&runOutcome{result: &report.Result{}}, 0, &buf); c != 1 || !strings.Contains(buf.String(), "could not send the report") {
-		t.Errorf("refused report: code %d, said %q", c, buf.String())
-	}
-}
-
 func mustThresholds(t *testing.T, exprs ...string) []threshold.Threshold {
 	t.Helper()
 	ts, err := threshold.ParseAll(exprs)
@@ -446,4 +266,213 @@ func mustThresholds(t *testing.T, exprs ...string) []threshold.Threshold {
 		t.Fatal(err)
 	}
 	return ts
+}
+
+// freeAddrs returns n loopback addresses nothing listens on.
+func freeAddrs(t *testing.T, n int) []string {
+	t.Helper()
+	var out []string
+	for i := 0; i < n; i++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, ln.Addr().String())
+		ln.Close()
+	}
+	return out
+}
+
+// startWorkers runs n paused workers in-process, worker i on addrs[i], and
+// returns a function that waits for them all and returns their exit codes.
+func startWorkers(t *testing.T, addrs []string, args ...string) func() []int {
+	t.Helper()
+	codes := make([]int, len(addrs))
+	var wg sync.WaitGroup
+	for i, addr := range addrs {
+		wg.Add(1)
+		go func(i int, addr string) {
+			defer wg.Done()
+			a := []string{
+				"-no-report", "-output", "json", "-audit-log", filepath.Join(t.TempDir(), "audit.log"),
+				"-segment", fmt.Sprintf("%d/%d", i+1, len(addrs)), "-paused", "-control", addr, "-hold", "10s",
+			}
+			codes[i] = cmdRun(append(a, args...))
+		}(i, addr)
+	}
+	return func() []int { wg.Wait(); return codes }
+}
+
+func workerURLs(addrs []string) []string {
+	var out []string
+	for _, a := range addrs {
+		out = append(out, "http://"+a)
+	}
+	return out
+}
+
+func runCoordinator(cfg *coordinateConfig) (int, string) {
+	if cfg.ReadyTimeout == 0 {
+		cfg.ReadyTimeout = 10 * time.Second
+	}
+	if cfg.Silence == 0 {
+		cfg.Silence = 10 * time.Second
+	}
+	if cfg.StartDelay == 0 {
+		cfg.StartDelay = 300 * time.Millisecond
+	}
+	if cfg.OutputMode == "" {
+		cfg.OutputMode = "json"
+	}
+	cfg.poll = 100 * time.Millisecond
+	var stdout, stderr bytes.Buffer
+	code := coordinate(cfg, make(chan os.Signal), &stdout, &stderr)
+	if code != 0 {
+		return code, stderr.String()
+	}
+	return code, stdout.String()
+}
+
+func TestCoordinate_TwoWorkersMergeAndJudge(t *testing.T) {
+	target, hits := countingServer(t)
+	addrs := freeAddrs(t, 2)
+	out := filepath.Join(t.TempDir(), "merged.json")
+	wait := startWorkers(t, addrs, "-target", target.URL, "-protocol", "http1", "-vus", "3", "-duration", "1500ms")
+	code, stdout := runCoordinator(&coordinateConfig{Workers: workerURLs(addrs), OutPath: out, Thresholds: mustThresholds(t, "error_rate < 1%")})
+	if code != 0 {
+		t.Fatalf("coordinator exit = %d: %s", code, stdout)
+	}
+	if codes := wait(); codes[0] != 0 || codes[1] != 0 {
+		t.Fatalf("worker exit codes = %v", codes)
+	}
+	merged, err := loadReportJSON(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A call still in flight when the run ends is not counted, so the
+	// target may have seen a few more.
+	if seen := hits.Load(); merged.MergedFrom != 2 || merged.Total == 0 || merged.Total > seen || seen-merged.Total > 50 {
+		t.Fatalf("merged %d reports with %d requests; the target saw %d", merged.MergedFrom, merged.Total, hits.Load())
+	}
+	if merged.ThresholdsPassed == nil || !*merged.ThresholdsPassed {
+		t.Fatalf("thresholds = %+v", merged.Thresholds)
+	}
+	if !strings.Contains(stdout, `"merged_from":2`) {
+		t.Fatalf("-output json printed %q", stdout)
+	}
+}
+
+// The coordinator may start first: no order has to be managed.
+func TestCoordinate_WorkersMayStartAfterTheCoordinator(t *testing.T) {
+	target, _ := countingServer(t)
+	addrs := freeAddrs(t, 2)
+	var wait func() []int
+	time.AfterFunc(1500*time.Millisecond, func() {
+		wait = startWorkers(t, addrs, "-target", target.URL, "-protocol", "http1", "-vus", "2", "-duration", "800ms")
+	})
+	code, out := runCoordinator(&coordinateConfig{Workers: workerURLs(addrs)})
+	if code != 0 {
+		t.Fatalf("coordinator exit = %d: %s", code, out)
+	}
+	if codes := wait(); codes[0] != 0 || codes[1] != 0 {
+		t.Fatalf("worker exit codes = %v", codes)
+	}
+}
+
+func TestCoordinate_ThresholdBreachExits3(t *testing.T) {
+	target, _ := countingServer(t)
+	addrs := freeAddrs(t, 2)
+	wait := startWorkers(t, addrs, "-target", target.URL, "-protocol", "http1", "-vus", "2", "-duration", "1s")
+	code, out := runCoordinator(&coordinateConfig{Workers: workerURLs(addrs), Thresholds: mustThresholds(t, "total < 1")})
+	if code != exitThresholdsBreached {
+		t.Fatalf("coordinator exit = %d, want %d: %s", code, exitThresholdsBreached, out)
+	}
+	wait()
+}
+
+func TestCoordinate_AbortStopsEveryWorker(t *testing.T) {
+	target, _ := countingServer(t)
+	addrs := freeAddrs(t, 2)
+	wait := startWorkers(t, addrs, "-target", target.URL, "-protocol", "http1", "-vus", "2", "-duration", "30s")
+	began := time.Now()
+	code, out := runCoordinator(&coordinateConfig{
+		Workers: workerURLs(addrs), AbortOnBreach: true, Thresholds: mustThresholds(t, "total < 5"),
+	})
+	if time.Since(began) > 15*time.Second {
+		t.Fatalf("the workers ran %s; the abort did not stop them", time.Since(began))
+	}
+	if code != exitThresholdsBreached {
+		t.Fatalf("coordinator exit = %d, want %d: %s", code, exitThresholdsBreached, out)
+	}
+	if codes := wait(); codes[0] != 0 || codes[1] != 0 {
+		t.Fatalf("worker exit codes = %v", codes)
+	}
+}
+
+// A worker that cannot take its share never gets ready, so the run does not
+// start, and the worker that did get ready is stopped.
+func TestCoordinate_AWorkerThatCannotSplitFailsTheRun(t *testing.T) {
+	addrs := freeAddrs(t, 2)
+	wait := startWorkers(t, addrs, "-target", "http://127.0.0.1:1", "-protocol", "http1", "-vus", "1", "-duration", "1s")
+	code, out := runCoordinator(&coordinateConfig{Workers: workerURLs(addrs), ReadyTimeout: 500 * time.Millisecond})
+	if code != 1 {
+		t.Fatalf("coordinator exit = %d, want 1: %s", code, out)
+	}
+	for _, c := range wait() {
+		if c != 2 {
+			t.Fatalf("worker exit codes: want 2 (cannot split one VU over two)")
+		}
+	}
+}
+
+func TestCoordinate_NoWorkersTimesOut(t *testing.T) {
+	code, out := runCoordinator(&coordinateConfig{Workers: workerURLs(freeAddrs(t, 2)), ReadyTimeout: 300 * time.Millisecond})
+	if code != 1 || !strings.Contains(out, "not every worker was ready") {
+		t.Fatalf("exit = %d, said %q", code, out)
+	}
+}
+
+func TestCoordinate_WorkerTokenIsRequired(t *testing.T) {
+	t.Setenv("VEGALOAD_CONTROL_TOKEN", "secret")
+	addrs := freeAddrs(t, 1)
+	target, _ := countingServer(t)
+	wait := startWorkers(t, addrs, "-target", target.URL, "-protocol", "http1", "-vus", "1", "-duration", "500ms")
+	// A controller without the token is refused, so it cannot start the worker.
+	code, out := runCoordinator(&coordinateConfig{Workers: workerURLs(addrs), ReadyTimeout: 700 * time.Millisecond})
+	if code != 1 || !strings.Contains(out, "wrong or missing token") && !strings.Contains(out, "not every worker was ready") {
+		t.Fatalf("a controller without the token exited %d: %s", code, out)
+	}
+	// Run again with the token: the worker waited, so the second try works.
+	code, out = runCoordinator(&coordinateConfig{Workers: workerURLs(addrs), Token: "secret"})
+	if code != 0 {
+		t.Fatalf("a controller with the token exited %d: %s", code, out)
+	}
+	wait()
+}
+
+func TestParseCoordinateArgs(t *testing.T) {
+	cfg, err := parseCoordinateArgs([]string{"-worker", "http://a:1,http://b:1", "-worker", "http://c:1", "-threshold", "p95 < 1s", "-abort-on-breach", "-abort-grace", "1s", "-output", "json"})
+	if err != nil || len(cfg.Workers) != 3 || !cfg.AbortGraceSet || len(cfg.Thresholds) != 1 {
+		t.Fatalf("cfg = %+v, err = %v", cfg, err)
+	}
+	for _, args := range [][]string{
+		{},
+		{"-worker", "http://a:1", "scenario.js"},
+		{"-worker", "http://a:1", "-output", "jsonl"},
+		{"-worker", "http://a:1", "-ready-timeout", "0s"},
+		{"-worker", "http://a:1", "-abort-on-breach"},
+		{"-worker", "http://a:1", "-abort-grace", "1s", "-threshold", "p95 < 1s"},
+		{"-worker", "http://a:1", "-threshold", "nonsense"},
+		{"-worker", "http://a:1", "-thresholds", "/does/not/exist.json"},
+	} {
+		if _, err := parseCoordinateArgs(args); err == nil {
+			t.Errorf("%v: accepted", args)
+		}
+	}
+	if c := cmdCoordinate([]string{}); c != 2 {
+		t.Errorf("cmdCoordinate without workers = %d, want 2", c)
+	}
+	if c := cmdCoordinate([]string{"-worker", "not-an-address"}); c != 2 {
+		t.Errorf("cmdCoordinate bad -worker = %d, want 2", c)
+	}
 }

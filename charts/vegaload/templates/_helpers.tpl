@@ -65,16 +65,24 @@ Checks the values once, for every template.
 {{- if gt (int .Values.distributed.workers) 0 -}}true{{- end -}}
 {{- end -}}
 
-{{/*
-The coordinator's Service name. fullname is at most 50 characters, so the
-name stays within 63 with the revision.
-*/}}
+{{/* The name shared by the token Secret and the workers' headless Service. */}}
 {{- define "vegaload.coordinatorName" -}}
-{{- printf "%s-coord-%d" (include "vegaload.fullname" .) (int .Release.Revision) -}}
+{{- printf "%s-ctl-%d" (include "vegaload.fullname" .) (int .Release.Revision) -}}
 {{- end -}}
 
-{{- define "vegaload.coordinatorURL" -}}
-{{- printf "http://%s.%s.svc:%d" (include "vegaload.coordinatorName" .) .Release.Namespace (int .Values.distributed.port) -}}
+{{/* The workers' Job name. Its pods are named after it and their index. */}}
+{{- define "vegaload.workersJob" -}}
+{{- printf "%s-%d-workers" (include "vegaload.fullname" .) (int .Release.Revision) -}}
+{{- end -}}
+
+{{/* The address of every worker, one -worker flag each, as a YAML list. */}}
+{{- define "vegaload.workerFlags" -}}
+{{- $job := include "vegaload.workersJob" . -}}
+{{- $svc := include "vegaload.coordinatorName" . -}}
+{{- range $i := until (int .Values.distributed.workers) }}
+- -worker
+- {{ printf "http://%s-%d.%s.%s.svc:%d" $job $i $svc $.Release.Namespace (int $.Values.distributed.port) | quote }}
+{{- end }}
 {{- end -}}
 
 {{/*
@@ -82,7 +90,8 @@ The arguments for `vegaload run`, one per line as a YAML list. The same flags
 a person would type: see `vegaload run -h`. -audit-log goes to /tmp, the only
 folder the pod can write to. -no-report: the summary in the log is the result.
 Called with (dict "root" $ "worker" true) for a worker of a distributed test:
-a worker joins the coordinator, and the thresholds go to the coordinator.
+the worker takes its segment from its pod index, waits paused for the
+controller, and the thresholds go to the controller.
 */}}
 {{- define "vegaload.args" -}}
 {{- $root := .root -}}
@@ -119,10 +128,13 @@ a worker joins the coordinator, and the thresholds go to the coordinator.
 - {{ int $r.maxVUs | quote }}
 {{- end }}
 {{- if .worker }}
-- -coordinator
-- {{ include "vegaload.coordinatorURL" $root | quote }}
-- -join-timeout
-- {{ $root.Values.distributed.joinTimeout | quote }}
+- -segment
+- {{ printf "env:JOB_COMPLETION_INDEX/%d" (int $root.Values.distributed.workers) | quote }}
+- -paused
+- -control
+- {{ printf ":%d" (int $root.Values.distributed.port) | quote }}
+- -hold
+- {{ $root.Values.distributed.hold | quote }}
 {{- else }}
 {{- range $r.thresholds }}
 - -threshold
@@ -152,12 +164,11 @@ a worker joins the coordinator, and the thresholds go to the coordinator.
 {{- define "vegaload.coordinatorArgs" -}}
 {{- $r := .Values.run -}}
 - coordinate
-- -workers
-- {{ int .Values.distributed.workers | quote }}
-- -listen
-- {{ printf ":%d" (int .Values.distributed.port) | quote }}
-- -join-timeout
-- {{ .Values.distributed.joinTimeout | quote }}
+{{- include "vegaload.workerFlags" . }}
+- -ready-timeout
+- {{ .Values.distributed.readyTimeout | quote }}
+- -start-delay
+- {{ .Values.distributed.startDelay | quote }}
 {{- range $r.thresholds }}
 - -threshold
 - {{ . | quote }}
@@ -186,6 +197,11 @@ metadata:
   {{- end }}
 spec:
   restartPolicy: Never
+  {{- if eq $role "worker" }}
+  # With the headless Service, each worker answers at
+  # <job>-<index>.<service>, which the controller is given up front.
+  subdomain: {{ include "vegaload.coordinatorName" $root }}
+  {{- end }}
   {{- with $root.Values.serviceAccountName }}
   serviceAccountName: {{ . }}
   {{- end }}
@@ -216,15 +232,15 @@ spec:
         - name: HOME
           value: /tmp
         {{- if ne $role "single" }}
-        - name: VEGALOAD_COORDINATOR_TOKEN
+        - name: VEGALOAD_CONTROL_TOKEN
           valueFrom:
             secretKeyRef:
               name: {{ include "vegaload.coordinatorName" $root }}
               key: token
         {{- end }}
-      {{- if eq $role "coordinator" }}
+      {{- if eq $role "worker" }}
       ports:
-        - name: coordinator
+        - name: control
           containerPort: {{ int $root.Values.distributed.port }}
       {{- end }}
       securityContext:

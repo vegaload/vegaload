@@ -2,8 +2,8 @@
 
 Runs one VegaLoad load test as a Kubernetes Job, or across several worker pods.
 The chart creates a Job (and a ConfigMap when you give a scenario file). With
-`distributed.workers`, it also creates a coordinator Job, its Service and a
-token Secret. It creates no CRD, no Role and no cluster-wide object, so a user
+`distributed.workers`, it also creates a coordinator Job, a headless Service
+for the workers and a token Secret. It creates no CRD, no Role and no cluster-wide object, so a user
 with access to one namespace can install it.
 
 **Image.** The chart pulls `ghcr.io/vegaload/vegaload`, tagged with the
@@ -51,22 +51,29 @@ Give `run` the whole test. For a split constant or ramping arrival-rate
 test, set `run.maxVUs` to at least `distributed.workers`; the chart rejects a
 smaller or default value. The chart runs:
 
-- a coordinator Job (`vegaload coordinate`) and a Service in front of it. The
-  coordinator gives each worker its share (here 100 VUs each), starts every
-  worker at once, judges `run.thresholds` (and `run.abortOnBreach`) on the
-  merged numbers, and prints the merged summary. Its exit code is the test's
-  verdict.
-- a worker Job with all its pods at once (`vegaload run -coordinator ...`),
-  spread over nodes when the cluster can (`distributed.spreadWorkers`). The
-  workers get no thresholds of their own.
+- an indexed worker Job with all its pods at once
+  (`vegaload run -segment env:JOB_COMPLETION_INDEX/6 -paused ...`), spread over
+  nodes when the cluster can (`distributed.spreadWorkers`). Each worker takes
+  its share from its pod index (here 100 VUs each), sets itself up, and waits
+  paused. The workers get no thresholds of their own.
+- a headless Service, which gives every worker pod a stable name
+  (`<job>-<index>.<service>`). Pods are found before they are ready, so the
+  pods can start in any order.
+- a coordinator Job (`vegaload coordinate`), given every worker's address. It
+  waits until every worker is ready, starts them all at the same moment,
+  judges `run.thresholds` (and `run.abortOnBreach`) on the merged numbers, and
+  prints the merged summary. Its exit code is the test's verdict. It keeps
+  nothing the workers do not have, so if its pod is killed the Job starts it
+  again and it picks up the run (up to 3 times). A verdict (exit 1, 2 or 3) is
+  not retried.
 - a Secret with a new random token for each revision, read by both as
-  `VEGALOAD_COORDINATOR_TOKEN`.
+  `VEGALOAD_CONTROL_TOKEN`.
 
 A worker that fails fails the worker Job, and the coordinator stops the others
-and fails too. A worker that cannot reach the coordinator for 15 seconds stops
-sending load. `helm upgrade` while a distributed test runs removes that
-revision's Service and Secret, so the running workers stop; the Jobs and their
-logs stay. See [Split a test across workers](../../website/docs/guides/split-a-test.md).
+and fails too. A worker that restarts has lost its share of the load, so the
+run fails. `helm upgrade` while a distributed test runs removes that
+revision's Service and Secret, so the coordinator can no longer reach the
+workers and the run fails; the Jobs and their logs stay. See [Split a test across workers](../../website/docs/guides/split-a-test.md).
 
 ## Run it again
 
@@ -97,8 +104,9 @@ See `values.yaml`; every value has a comment. The main ones:
 | `run.vus`, `run.duration`, `run.executor`, `run.stages`, `run.rate`, `run.maxVUs` | Load shape. They are the flags of `vegaload run`. |
 | `run.thresholds` | Pass or fail rules. With workers, the coordinator judges them on the merged numbers. |
 | `run.abortOnBreach` | Stop the run as soon as a threshold is broken beyond recovery. |
-| `distributed.workers` | 0 (the default) runs the test in one pod. N splits it across N worker pods with a coordinator. |
-| `distributed.port`, `distributed.joinTimeout` | The coordinator's port, and how long to wait for every worker to start. |
+| `distributed.workers` | 0 (the default) runs the test in one pod. N splits it across N paused worker pods with a coordinator. |
+| `distributed.port`, `distributed.readyTimeout` | The workers' control port, and how long the coordinator waits for every worker to be ready. |
+| `distributed.startDelay`, `distributed.hold` | How far ahead the shared start is set, and how long a worker stays up after its run for the coordinator to read the report. |
 | `distributed.spreadWorkers`, `distributed.coordinatorResources` | Spread workers over nodes; the coordinator's own resources. |
 | `run.allowTargets` | Extra hosts the run may call. The target's own host is allowed for you. |
 | `image.repository`, `image.tag` | The VegaLoad image. The tag defaults to the chart's `appVersion`. |

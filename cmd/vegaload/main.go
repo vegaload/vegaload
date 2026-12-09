@@ -80,7 +80,7 @@ Commands:
   diagnose   Print environment info, or explain a report's results
   compare    Diff a candidate JSON report against a baseline
   merge      Combine JSON reports from several machines into one report
-  coordinate Run one test from several workers at once (vegaload run -coordinator URL)
+  coordinate Run one test from several workers at once (vegaload run -segment i/n -paused)
   mcp serve  Run an MCP server over stdio for agent-native use (Claude Code, Cursor, ...)
   mcp eval   Run the versioned MCP tool-calling eval suite against this binary
   init       Register the MCP server and skill bundles for this project

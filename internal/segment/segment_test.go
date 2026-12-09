@@ -75,3 +75,19 @@ func TestString(t *testing.T) {
 		t.Fatalf("String() = %q", got)
 	}
 }
+
+func TestParseEnv(t *testing.T) {
+	env := map[string]string{"IDX": "2", "BAD": "x", "NEG": "-1"}
+	get := func(k string) string { return env[k] }
+	if got, err := ParseEnv("env:IDX/6", get); err != nil || got != (Segment{Index: 3, Count: 6}) {
+		t.Errorf("env:IDX/6 = %v, %v", got, err)
+	}
+	if got, err := ParseEnv("2/5", get); err != nil || got != (Segment{Index: 2, Count: 5}) {
+		t.Errorf("plain 2/5 = %v, %v", got, err)
+	}
+	for _, s := range []string{"env:IDX", "env:/3", "env:MISSING/3", "env:BAD/3", "env:NEG/3", "env:IDX/0", "env:IDX/2"} {
+		if _, err := ParseEnv(s, get); err == nil {
+			t.Errorf("%q accepted", s)
+		}
+	}
+}

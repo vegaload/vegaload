@@ -7,34 +7,23 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
-	"github.com/vegaload/vegaload/internal/coord"
+	"github.com/vegaload/vegaload/internal/control"
 	"github.com/vegaload/vegaload/internal/report"
 	"github.com/vegaload/vegaload/internal/threshold"
 )
 
-// defaultCoordinatorListen is loopback, so a coordinator started by hand is
-// not reachable from other machines until -listen says so.
-const defaultCoordinatorListen = "127.0.0.1:7090"
-
-// failureLinger is how long a failed coordinator keeps answering, so every
-// worker reads the stop on its next progress message.
-var failureLinger = 3 * coord.ProgressInterval
-
 // coordinateConfig is everything `vegaload coordinate` needs.
 type coordinateConfig struct {
-	Workers       int
-	Listen        string
-	JoinTimeout   time.Duration
+	Workers       []string
+	ReadyTimeout  time.Duration
 	Silence       time.Duration
+	StartDelay    time.Duration
 	Token         string
 	Thresholds    []threshold.Threshold
 	AbortOnBreach bool
@@ -44,17 +33,19 @@ type coordinateConfig struct {
 	ReportPath    string
 	JUnitPath     string
 	OutputMode    string
+	// poll is how often workers are asked for their status; tests make it short.
+	poll time.Duration
 }
 
 func parseCoordinateArgs(args []string) (*coordinateConfig, error) {
 	fs := flag.NewFlagSet("coordinate", flag.ContinueOnError)
 	cfg := &coordinateConfig{}
-	var exprs repeatedFlags
+	var exprs, workers repeatedFlags
 	var thresholdsFile string
-	fs.IntVar(&cfg.Workers, "workers", 0, "how many workers (`vegaload run -coordinator URL`) send the test together. The run starts when all of them have joined")
-	fs.StringVar(&cfg.Listen, "listen", defaultCoordinatorListen, "address to listen on for workers. The default is loopback; use :7090 to reach it from other machines or pods")
-	fs.DurationVar(&cfg.JoinTimeout, "join-timeout", coord.DefaultJoinTimeout, "how long to wait for every worker to join before the run fails")
-	fs.DurationVar(&cfg.Silence, "worker-silence", coord.DefaultSilence, "a running worker that sends nothing for this long fails the run, and the others are stopped")
+	fs.Var(&workers, "worker", "the address (http://host:port) of one paused worker, `vegaload run -segment i/n -paused`. Repeat it for every worker, or give a comma-separated list. Their number is the worker count")
+	fs.DurationVar(&cfg.ReadyTimeout, "ready-timeout", control.DefaultReadyTimeout, "how long to wait for every worker to be reachable and ready before the run fails")
+	fs.DurationVar(&cfg.Silence, "worker-silence", control.DefaultSilence, "a running worker that cannot be reached for this long fails the run, and the others are stopped")
+	fs.DurationVar(&cfg.StartDelay, "start-delay", control.DefaultStartDelay, "how far ahead the shared start is set, so every worker has the message before the moment comes")
 	fs.Var(&exprs, "threshold", "pass/fail threshold on the merged numbers of every worker, with the same syntax as run's -threshold (repeatable). A breach exits 3")
 	fs.StringVar(&thresholdsFile, "thresholds", "", "JSON file of thresholds, the same format as run's -thresholds")
 	fs.BoolVar(&cfg.AbortOnBreach, "abort-on-breach", false, "stop every worker as soon as a threshold is broken beyond recovery on the merged numbers, and exit 3. Works like run's -abort-on-breach")
@@ -64,13 +55,15 @@ func parseCoordinateArgs(args []string) (*coordinateConfig, error) {
 	fs.StringVar(&cfg.JUnitPath, "junit", "", "also write a JUnit XML file of the merged result to this path")
 	fs.StringVar(&cfg.OutputMode, "output", "text", "output mode: text or json")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: vegaload coordinate -workers N [flags]")
+		fmt.Fprintln(fs.Output(), "Usage: vegaload coordinate -worker URL [-worker URL ...] [flags]")
 		fmt.Fprintln(fs.Output(), "")
-		fmt.Fprintln(fs.Output(), "Run one load test from N workers at once. Start N `vegaload run -coordinator")
-		fmt.Fprintln(fs.Output(), "http://HOST:PORT ...` processes with the same scenario and load shape. The")
-		fmt.Fprintln(fs.Output(), "coordinator gives each its share, starts them together, stops them all if one")
-		fmt.Fprintln(fs.Output(), "fails, merges their reports and judges the thresholds on the merged numbers.")
-		fmt.Fprintln(fs.Output(), "Workers and coordinator read a shared token from "+coord.TokenEnv+", if set.")
+		fmt.Fprintln(fs.Output(), "Run one load test from paused workers (`vegaload run -segment i/n -paused ...`).")
+		fmt.Fprintln(fs.Output(), "The workers may start in any order, before or after this command. It waits")
+		fmt.Fprintln(fs.Output(), "until every one is ready, starts them all at the same moment, stops them all")
+		fmt.Fprintln(fs.Output(), "if one fails, merges their reports and judges the thresholds on the merged")
+		fmt.Fprintln(fs.Output(), "numbers. It keeps no state the workers do not have: run it again and it picks")
+		fmt.Fprintln(fs.Output(), "up a run already started. Workers and coordinator read a shared token from")
+		fmt.Fprintln(fs.Output(), control.TokenEnv+", if set.")
 		fmt.Fprintln(fs.Output(), "Exit 0 passed, 1 the run failed, 2 usage error, 3 thresholds breached.")
 		fs.PrintDefaults()
 	}
@@ -80,14 +73,21 @@ func parseCoordinateArgs(args []string) (*coordinateConfig, error) {
 	if fs.NArg() > 0 {
 		return nil, fmt.Errorf("unexpected argument %q: the scenario and load shape go to the workers", fs.Arg(0))
 	}
-	if cfg.Workers < 1 {
-		return nil, fmt.Errorf("-workers %d: want 1 or more", cfg.Workers)
+	for _, w := range workers {
+		for _, a := range strings.Split(w, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				cfg.Workers = append(cfg.Workers, a)
+			}
+		}
+	}
+	if len(cfg.Workers) < 1 {
+		return nil, fmt.Errorf("-worker: give the address of at least one worker")
 	}
 	if cfg.OutputMode != "text" && cfg.OutputMode != "json" {
 		return nil, fmt.Errorf("-output %q: want text or json", cfg.OutputMode)
 	}
-	if cfg.JoinTimeout <= 0 || cfg.Silence <= 0 {
-		return nil, fmt.Errorf("-join-timeout and -worker-silence must be more than zero")
+	if cfg.ReadyTimeout <= 0 || cfg.Silence <= 0 || cfg.StartDelay <= 0 {
+		return nil, fmt.Errorf("-ready-timeout, -worker-silence and -start-delay must be more than zero")
 	}
 	if thresholdsFile != "" {
 		ts, err := threshold.LoadFile(thresholdsFile)
@@ -117,7 +117,7 @@ func parseCoordinateArgs(args []string) (*coordinateConfig, error) {
 	if cfg.AbortGrace < 0 {
 		return nil, fmt.Errorf("-abort-grace %s: want zero or more", cfg.AbortGrace)
 	}
-	cfg.Token = os.Getenv(coord.TokenEnv)
+	cfg.Token = os.Getenv(control.TokenEnv)
 	return cfg, nil
 }
 
@@ -130,47 +130,57 @@ func cmdCoordinate(args []string) int {
 		fmt.Fprintf(os.Stderr, "vegaload coordinate: %v\n", err)
 		return 2
 	}
-	ln, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "vegaload coordinate: -listen: %v\n", err)
-		return 2
-	}
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigs)
-	return coordinate(cfg, ln, sigs, os.Stdout, os.Stderr)
+	return coordinate(cfg, sigs, os.Stdout, os.Stderr)
 }
 
-// coordinate runs one coordinated test on ln and returns the exit code. A
-// signal on sigs stops every worker and ends the run as interrupted.
-func coordinate(cfg *coordinateConfig, ln net.Listener, sigs <-chan os.Signal, stdout, stderr io.Writer) int {
-	srv := coord.NewServer(coord.Config{
-		Workers: cfg.Workers, Token: cfg.Token, JoinTimeout: cfg.JoinTimeout, Silence: cfg.Silence,
-	})
-	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	go httpSrv.Serve(ln) //nolint:errcheck // Serve returns ErrServerClosed on Shutdown below
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(ctx)
-	}()
-	stopWatch := make(chan struct{})
-	defer close(stopWatch)
-	go srv.Watch(stopWatch)
+// detachedExit says the controller left the run going, and returns the exit
+// code of a process ended by SIGTERM.
+func detachedExit(stderr io.Writer) int {
+	fmt.Fprintln(stderr, "vegaload coordinate: received SIGTERM: leaving the workers running for another controller to pick up")
+	return 143
+}
 
-	var sigMu sync.Mutex
+// coordinate runs one coordinated test on the workers of cfg and returns the
+// exit code. A signal on sigs stops every worker and ends the run as
+// interrupted.
+func coordinate(cfg *coordinateConfig, sigs <-chan os.Signal, stdout, stderr io.Writer) int {
+	fleet, err := control.NewFleet(cfg.Workers, cfg.Token, control.FleetConfig{
+		ReadyTimeout: cfg.ReadyTimeout, Silence: cfg.Silence, StartDelay: cfg.StartDelay, Poll: cfg.poll,
+		Logf: func(format string, args ...any) {
+			fmt.Fprintf(stderr, "vegaload coordinate: "+format+"\n", args...)
+		},
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "vegaload coordinate: %v\n", err)
+		return 2
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var interrupted os.Signal
+	sigDone := make(chan struct{})
 	go func() {
-		if sig, ok := <-sigs; ok {
-			sigMu.Lock()
-			interrupted = sig
-			sigMu.Unlock()
-			srv.Fail(errors.New("the coordinator was interrupted"))
+		defer close(sigDone)
+		select {
+		case sig, ok := <-sigs:
+			if ok {
+				interrupted = sig
+				// SIGTERM is how Kubernetes moves a pod: a drain, an
+				// eviction. The test must outlive the controller, so a
+				// successor can pick it up. Ctrl-C (SIGINT) is a person
+				// ending the test, and stops every worker.
+				if sig == syscall.SIGTERM {
+					fleet.Detach()
+				}
+				cancel()
+			}
+		case <-ctx.Done():
 		}
 	}()
+	defer func() { cancel(); <-sigDone }()
 	signalCode := func(fallback int) int {
-		sigMu.Lock()
-		defer sigMu.Unlock()
 		switch interrupted {
 		case nil:
 			return fallback
@@ -180,20 +190,31 @@ func coordinate(cfg *coordinateConfig, ln net.Listener, sigs <-chan os.Signal, s
 			return 130
 		}
 	}
+	// Whatever happens, let the workers go: they also leave on their own
+	// after their hold time, but there is no reason to make them wait.
+	defer fleet.Release()
 
 	if cfg.Token == "" {
-		fmt.Fprintf(stderr, "vegaload coordinate: warning: %s is not set, so any process that can reach %s can join this run\n", coord.TokenEnv, ln.Addr())
+		fmt.Fprintf(stderr, "vegaload coordinate: warning: %s is not set, so any process that can reach a worker can start and stop it\n", control.TokenEnv)
 	}
-	fmt.Fprintf(stderr, "vegaload coordinate: listening on %s, waiting for %d workers\n", ln.Addr(), cfg.Workers)
-
-	select {
-	case <-srv.Started():
-	case <-srv.Stopped():
-		fmt.Fprintf(stderr, "vegaload coordinate: %v\n", srv.Failure())
+	fmt.Fprintf(stderr, "vegaload coordinate: waiting for %d workers to be ready\n", fleet.Count())
+	if err := fleet.Prepare(ctx); err != nil {
+		fleet.Fail(err)
+		if fleet.Detached() {
+			return detachedExit(stderr)
+		}
+		fmt.Fprintf(stderr, "vegaload coordinate: %v\n", err)
 		return signalCode(1)
 	}
-	executor, planned := srv.Plan()
-	fmt.Fprintf(stderr, "vegaload coordinate: all %d workers joined; the run has started (%s, %s)\n", cfg.Workers, executor, planned)
+	if err := fleet.Start(ctx); err != nil {
+		if fleet.Detached() {
+			return detachedExit(stderr)
+		}
+		fmt.Fprintf(stderr, "vegaload coordinate: the run failed: %v\n", err)
+		return signalCode(1)
+	}
+	executor, planned := fleet.Plan()
+	fmt.Fprintf(stderr, "vegaload coordinate: all %d workers are running (%s, %s)\n", fleet.Count(), executor, planned)
 
 	var aborted *report.AbortInfo
 	abortDone := make(chan struct{})
@@ -205,42 +226,33 @@ func coordinate(cfg *coordinateConfig, ln net.Listener, sigs <-chan os.Signal, s
 			grace = autoGrace(planned)
 		}
 		w := newSnapshotWatcher(cfg.Thresholds, func(elapsed time.Duration) *report.Result {
-			return mergedSnapshot(srv.Snapshots(), executor, elapsed)
-		}, srv.StartedAt(), grace)
+			return mergedSnapshot(fleet.Snapshots(), executor, elapsed)
+		}, fleet.StartedAt(), grace)
 		go func() {
 			defer close(abortDone)
-			aborted = w.watch(stopAbort, func() { srv.Stop("a threshold was broken beyond recovery") })
+			aborted = w.watch(stopAbort, func() { fleet.Stop("a threshold was broken beyond recovery") })
 		}()
 	} else {
 		close(abortDone)
 	}
 
-	select {
-	case <-srv.Done():
-	case <-srv.Stopped():
-		// After an early stop the workers send their reports, so wait for
-		// them. After a failure there is no report to wait for: stay up only
-		// long enough for every live worker to read that it must stop.
-		wait := cfg.Silence + 5*time.Second
-		if srv.Failure() != nil {
-			wait = failureLinger
-		}
-		select {
-		case <-srv.Done():
-		case <-time.After(wait):
-			if srv.Failure() == nil {
-				srv.Fail(errors.New("not every worker sent its report after the run was stopped"))
-			}
-		}
-	}
+	waitErr := fleet.Wait(ctx)
 	close(stopAbort)
 	<-abortDone
 
-	if err := srv.Failure(); err != nil {
-		fmt.Fprintf(stderr, "vegaload coordinate: the run failed: %v\n", err)
+	if errors.Is(waitErr, control.ErrDetached) {
+		return detachedExit(stderr)
+	}
+	if waitErr != nil {
+		fmt.Fprintf(stderr, "vegaload coordinate: the run failed: %v\n", waitErr)
 		return signalCode(1)
 	}
-	results, err := decodeResults(srv.Results())
+	raw, err := fleet.Reports()
+	if err != nil {
+		fmt.Fprintf(stderr, "vegaload coordinate: %v\n", err)
+		return 1
+	}
+	results, err := decodeResults(raw)
 	if err != nil {
 		fmt.Fprintf(stderr, "vegaload coordinate: %v\n", err)
 		return 1

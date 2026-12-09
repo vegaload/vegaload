@@ -22,6 +22,7 @@ spec:
   {{- if $distributed }}
   # Every worker runs at once. A worker that fails fails the Job, and the
   # coordinator stops the others.
+  completionMode: Indexed
   completions: {{ int .Values.distributed.workers }}
   parallelism: {{ int .Values.distributed.workers }}
   {{- end }}

@@ -209,15 +209,18 @@ type runConfig struct {
 	stream *streaming
 
 	// A test split across workers (distributed.go). Segment is this
-	// worker's share, set by -segment or by the coordinator; its zero value
-	// is the whole test. StartAt is -start-at. Coordinator is -coordinator,
-	// and worker is the link to it once joined.
-	Segment     segment.Segment
-	StartAt     time.Time
-	Coordinator string
-	WorkerName  string
-	JoinTimeout time.Duration
-	worker      *workerLink
+	// worker's share, set by -segment; its zero value is the whole test.
+	// StartAt is -start-at. Paused is -paused: the worker waits behind its
+	// control API (Control) for a controller to start it, and Hold is how
+	// long it stays after its run for the controller to read the report.
+	// worker is that link while the run lasts.
+	Segment      segment.Segment
+	StartAt      time.Time
+	Paused       bool
+	Control      string
+	StartTimeout time.Duration
+	Hold         time.Duration
+	worker       *workerLink
 	// scriptSets are a scenario's data files, so a split can partition them.
 	scriptSets map[string]*inputs.Set
 }
@@ -1030,8 +1033,18 @@ func cmdRun(args []string) int {
 	// A worker of a split test: the safety caps above judged the whole test,
 	// and this process now runs its share of it. A worker shows no live view
 	// of its own part unless asked with -live.
-	if cfg.Coordinator != "" && !cfg.Stream.liveOn {
+	if cfg.Paused && !cfg.Stream.liveOn {
 		cfg.Stream.noLive = true
+	}
+	// The fingerprint is of the whole test, so it is taken before the
+	// segment scales the shape to this worker's share.
+	var fp string
+	if cfg.Paused {
+		var err error
+		if fp, err = fingerprint(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "vegaload run: %v\n", err)
+			return 1
+		}
 	}
 	if cfg.Segment.Split() {
 		if err := applySegment(cfg, cfg.Segment); err != nil {
@@ -1055,9 +1068,9 @@ func cmdRun(args []string) int {
 		}
 		st.watchSignals()
 	}
-	if cfg.Coordinator != "" {
-		if code, ok := joinCoordinator(cfg, os.Stderr); !ok {
-			out.reason = "the worker could not join the coordinator"
+	if cfg.Paused {
+		if code, ok := startWorker(cfg, fp, os.Stderr); !ok {
+			out.reason = "the worker was not started"
 			st.end(cfg, &out, code)
 			return code
 		}
