@@ -1,6 +1,6 @@
 {{- if include "vegaload.distributed" . }}
 {{- include "vegaload.validate" . -}}
-# The shared token between the coordinator and its workers, new for every
+# The shared token between the controller and its workers, new for every
 # revision. A worker without it cannot join the run.
 apiVersion: v1
 kind: Secret
@@ -16,24 +16,29 @@ stringData:
 apiVersion: v1
 kind: Service
 metadata:
+  # Headless: it gives each worker pod a stable DNS name, so the controller
+  # can be given every address up front. Not-ready pods are published too,
+  # since a worker is reachable the moment it listens.
   name: {{ include "vegaload.coordinatorName" . }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "vegaload.labels" . | nindent 4 }}
 spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/instance: {{ .Release.Name }}
-    app.kubernetes.io/component: coordinator
+    app.kubernetes.io/component: worker
     vegaload.io/revision: {{ .Release.Revision | quote }}
   ports:
-    - name: coordinator
+    - name: control
       port: {{ int .Values.distributed.port }}
-      targetPort: coordinator
+      targetPort: control
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  # The coordinator's log has the merged summary of every worker, and its exit
+  # The controller's log has the merged summary of every worker, and its exit
   # code is the test's verdict.
   name: {{ include "vegaload.fullname" . }}-{{ .Release.Revision }}-coordinator
   namespace: {{ .Release.Namespace }}
@@ -42,7 +47,22 @@ metadata:
   annotations:
     "helm.sh/resource-policy": keep
 spec:
-  backoffLimit: 0
+  # The controller keeps nothing the workers do not have, so a controller
+  # that is killed (out of memory, a lost node) is simply started again, and
+  # it picks up the run where it is. A verdict is not retried: a failed run
+  # (exit 1), a usage error (2) or a broken threshold (3) fails the Job, and
+  # so does a worker pod that is evicted along with it.
+  backoffLimit: 3
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: vegaload
+          operator: In
+          values: [1, 2, 3]
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
   activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds }}
   {{- if .Values.ttlSecondsAfterFinished }}
   ttlSecondsAfterFinished: {{ .Values.ttlSecondsAfterFinished }}

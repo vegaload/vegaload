@@ -39,7 +39,7 @@ Every command takes `-output text` (the default) or `-output json`. `run` and `d
 | Code | `run` | Other commands |
 | --- | --- | --- |
 | 0 | The run finished. Thresholds, if any, passed. | Success. |
-| 1 | A worker of `coordinate` could not join, lost the coordinator, or its run failed. | `validate`: the scenario is not valid. `compare`: a regression. `merge`: a report cannot be read or merged. `coordinate`: a worker failed, did not join, or went silent. `doctor`: a check failed. `init -status`: something is missing. |
+| 1 | `coordinate`: a worker failed, restarted, was not ready in time or was lost, so the run failed. | `validate`: the scenario is not valid. `compare`: a regression. `merge`: a report cannot be read or merged. `coordinate`: a worker failed, did not join, or went silent. `doctor`: a check failed. `init -status`: something is missing. |
 | 2 | VegaLoad refused to start, for example a host that is not allowed. | `validate`, `merge`, `coordinate`: bad usage. |
 | 3 | A threshold or the baseline gate was breached. | `merge`, `coordinate`: the merged result breached a threshold. |
 
@@ -153,10 +153,11 @@ See [Safety](../ai-agents/safety.md).
 
 | Flag | Meaning |
 | --- | --- |
-| `-coordinator` | Join the `vegaload coordinate` at this address (`http://host:port`) as one of its workers. The coordinator gives this worker its share, starts every worker at once, can stop them all, and judges thresholds on the merged numbers. The token comes from `VEGALOAD_COORDINATOR_TOKEN`. |
-| `-worker-name` | With `-coordinator`: this worker's name, unique in the run. Default: the host name and the process id. |
-| `-join-timeout` | With `-coordinator`: how long to wait for the coordinator and the other workers. Default `5m`. |
-| `-segment` | Run only this worker's share of the load, as `i/n` (worker `i` of `n`, from 1), when you split a test by hand. Merge the `-out` reports with `vegaload merge`. |
+| `-paused` | With `-segment`: set up this worker, then wait for `vegaload coordinate` to start it, over a control API. The coordinator starts every worker at the same moment, judges thresholds on the merged numbers and can stop them all. The token comes from `VEGALOAD_CONTROL_TOKEN`. |
+| `-control` | With `-paused`: the address of the control API. Default `:7091`. |
+| `-start-timeout` | With `-paused`: how long to wait to be started before giving up. Default `10m`. |
+| `-hold` | With `-paused`: how long to stay up after the run for the coordinator to read the report. Default `5m`. |
+| `-segment` | Run only this worker's share of the load, as `i/n` (worker `i` of `n`, from 1), when you split a test. `env:NAME/n` takes the 0-based index from the environment variable `NAME`, for example `env:JOB_COMPLETION_INDEX/6` in an indexed Kubernetes Job. Merge the `-out` reports with `vegaload merge`, or use `-paused` with `coordinate`. |
 | `-start-at` | Wait until this time (RFC 3339, for example `2026-12-01T10:00:00Z`) before sending load, so workers split with `-segment` start together. At most 24 hours ahead. |
 
 A worker runs its share of the load. VUs, `-stages` targets and `-max-vus` are divided so the shares add up to the whole. `-rate` is divided evenly. A split arrival-rate test needs an explicit `-max-vus` of at least the worker count. Each worker takes every n-th row of a `-data` file and wraps within its own rows; the file needs at least one row per worker. The safety caps judge the whole test, not one worker's share. A worker does not take `-threshold`, `-thresholds`, `-abort-on-breach` or `-baseline`, because it sees only its part of the load: give them to `coordinate` or `merge`. See [Split a test across workers](../guides/split-a-test.md).
@@ -238,17 +239,17 @@ See [Merge results from several machines](../guides/merge-results.md).
 ## `coordinate`
 
 ```
-vegaload coordinate -workers N [flags]
+vegaload coordinate -worker URL [-worker URL ...] [flags]
 ```
 
-Runs one load test from N workers at once. Each worker is `vegaload run -coordinator http://HOST:PORT` with the same scenario, data files, target and load shape. A worker started with other settings is refused, and the run fails. The run starts when all N workers have joined. Once a second, each worker sends its numbers. At the end it sends its report, and `coordinate` merges them the same way `merge` does. If a worker fails or sends nothing for `-worker-silence`, every worker is stopped and the run fails with exit 1.
+Runs one load test from paused workers, `vegaload run -segment i/n -paused ...`, with the same scenario, data files, target and load shape. The workers may start before or after it. It waits until every worker is ready, starts them all at the same moment, and reads their numbers once a second. A worker that runs another test, a different version or a segment already taken is refused. If a worker fails, restarts, or cannot be reached for `-worker-silence`, every worker is stopped and the run fails with exit 1. At the end `coordinate` merges the reports the same way `merge` does. Run it again after it dies and it picks up the run where it is. SIGTERM leaves the workers running and exits 143; Ctrl-C stops them all.
 
 | Flag | Meaning |
 | --- | --- |
-| `-workers` | How many workers send the test. Required. |
-| `-listen` | Address to listen on. Default `127.0.0.1:7090`, loopback only. Use `:7090` to reach it from other machines or pods. |
-| `-join-timeout` | How long to wait for every worker to join. Default `5m`. |
-| `-worker-silence` | A running worker that sends nothing for this long fails the run. Default `15s`. |
+| `-worker` | The address of one worker (`http://host:port`). Repeat it, or give a comma-separated list. Their number is the worker count. Required. |
+| `-ready-timeout` | How long to wait for every worker to be reachable and ready. Default `5m`. |
+| `-start-delay` | How far ahead the shared start is set. Default `3s`. |
+| `-worker-silence` | A running worker that cannot be reached for this long fails the run. Default `15s`. |
 | `-threshold` | A limit on the merged numbers, with the same syntax as `run`. Repeat the flag. A breach exits 3. |
 | `-thresholds` | A JSON file of thresholds, the same format as `run`. |
 | `-abort-on-breach` | Stop every worker as soon as a threshold is broken beyond recovery on the merged numbers. |
@@ -258,7 +259,7 @@ Runs one load test from N workers at once. Each worker is `vegaload run -coordin
 | `-junit` | Also write a JUnit XML file of the merged result. |
 | `-output` | `text` or `json`. |
 
-Set the same `VEGALOAD_COORDINATOR_TOKEN` for the coordinator and every worker. Without it, any process that can reach the address can join. The token is never a flag, so it is not in a process list. See [Split a test across workers](../guides/split-a-test.md).
+Set the same `VEGALOAD_CONTROL_TOKEN` for the coordinator and every worker. Without it, any process that can reach a worker can start and stop it. The token is never a flag, so it is not in a process list. See [Split a test across workers](../guides/split-a-test.md).
 
 ## `diagnose`
 

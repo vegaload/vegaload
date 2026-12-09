@@ -91,7 +91,7 @@ Run `vegaload protocols` to see the list, with the options and an example for ea
 
 | Feature | What it does | Status |
 | --- | --- | --- |
-| Distributed load generation | `vegaload coordinate` runs one test from many workers: it splits the load, starts them together, stops them all on a failure or a broken threshold, and merges their numbers | Available |
+| Distributed load generation | `vegaload coordinate` runs one test from many paused workers: each takes its share of the load, the coordinator starts them together and stops them all on a failure or a broken threshold, and merges their numbers | Available |
 | Split by hand | `run -segment i/n -start-at TIME`, then `vegaload merge` | Available |
 | Move a test to Harness | One command moves a test to Harness Resilience Testing. Your local test and report stay as they are | Planned |
 

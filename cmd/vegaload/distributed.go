@@ -1,9 +1,10 @@
 // distributed.go splits one load test across several `vegaload run`
-// processes. -segment i/N makes this process worker i of N by hand;
-// -coordinator URL makes it a worker of `vegaload coordinate`, which hands
-// out the segments, starts every worker at once, can stop them all, and
-// merges their reports. The split itself is internal/segment; the protocol
-// is internal/coord. The engine knows nothing about either.
+// processes. -segment i/N makes this process worker i of N. Started by hand
+// with -start-at, the workers' reports are combined with `vegaload merge`.
+// Started with -paused, a worker waits behind a small control API
+// (internal/control) for `vegaload coordinate`, which starts every worker
+// at once, watches them, can stop them all, and merges their reports. The
+// split itself is internal/segment. The engine knows nothing about either.
 package main
 
 import (
@@ -11,15 +12,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"sort"
-	"sync"
+	"syscall"
 	"time"
 
-	"github.com/vegaload/vegaload/internal/coord"
+	"github.com/vegaload/vegaload/internal/control"
 	"github.com/vegaload/vegaload/internal/engine"
 	"github.com/vegaload/vegaload/internal/inputs"
 	"github.com/vegaload/vegaload/internal/report"
@@ -30,28 +35,37 @@ import (
 // a typo, and a process waiting a day for it is easy to forget.
 const maxStartAhead = 24 * time.Hour
 
+// Defaults of the paused worker.
+const (
+	defaultControlListen = ":7091"
+	defaultStartTimeout  = 10 * time.Minute
+	defaultHold          = 5 * time.Minute
+)
+
 // distFlags holds the raw values of the distributed-run flags.
 type distFlags struct {
-	segment     string
-	startAt     string
-	coordinator string
-	workerName  string
-	joinTimeout time.Duration
+	segment      string
+	startAt      string
+	paused       bool
+	control      string
+	startTimeout time.Duration
+	hold         time.Duration
 }
 
 func (d *distFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&d.segment, "segment", "", "run only this worker's share of the load, as i/n (worker i of n, from 1), when n processes split one test by hand. VUs, -stages targets and -max-vus are divided so the shares add up, -rate is divided evenly, and each worker takes every n-th row of a -data file. Merge the -out reports with `vegaload merge`")
+	fs.StringVar(&d.segment, "segment", "", "run only this worker's share of the load, as i/n (worker i of n, from 1), when n processes split one test. VUs, -stages targets and -max-vus are divided so the shares add up, -rate is divided evenly, and each worker takes every n-th row of a -data file. Write env:NAME/n to take the 0-based index from the environment variable NAME, as in env:JOB_COMPLETION_INDEX/6 for an indexed Kubernetes Job. Merge the -out reports with `vegaload merge`, or use -paused with `vegaload coordinate`")
 	fs.StringVar(&d.startAt, "start-at", "", "wait until this time (RFC 3339, e.g. 2026-12-01T10:00:00Z) before sending load, so workers split with -segment start together. Keep the machines' clocks in sync")
-	fs.StringVar(&d.coordinator, "coordinator", "", "join the `vegaload coordinate` at this address (http://host:port) as one of its workers: it gives this worker its share, starts every worker at once, can stop them all, and judges thresholds on the merged numbers. The token is read from "+coord.TokenEnv)
-	fs.StringVar(&d.workerName, "worker-name", "", "with -coordinator: this worker's name, unique in the run (default: host name and process id)")
-	fs.DurationVar(&d.joinTimeout, "join-timeout", coord.DefaultJoinTimeout, "with -coordinator: how long to wait for the coordinator and the other workers before giving up")
+	fs.BoolVar(&d.paused, "paused", false, "with -segment: set up this worker, then wait for `vegaload coordinate` to start it, over the control API on -control. The coordinator starts every worker at the same moment, judges thresholds on the merged numbers and can stop them all. The token is read from "+control.TokenEnv)
+	fs.StringVar(&d.control, "control", defaultControlListen, "with -paused: the address of the control API")
+	fs.DurationVar(&d.startTimeout, "start-timeout", defaultStartTimeout, "with -paused: how long to wait to be started before giving up")
+	fs.DurationVar(&d.hold, "hold", defaultHold, "with -paused: how long to stay up after the run for the coordinator to read the report")
 }
 
 // resolve checks the flags and stores them on cfg. It runs after every
 // other flag is parsed, since some combinations are refused.
 func (d *distFlags) resolve(cfg *runConfig) error {
 	if d.segment != "" {
-		seg, err := segment.Parse(d.segment)
+		seg, err := segment.ParseEnv(d.segment, os.Getenv)
 		if err != nil {
 			return fmt.Errorf("-segment %w", err)
 		}
@@ -71,26 +85,27 @@ func (d *distFlags) resolve(cfg *runConfig) error {
 		}
 		cfg.StartAt = at
 	}
-	cfg.Coordinator = d.coordinator
-	cfg.WorkerName = d.workerName
-	cfg.JoinTimeout = d.joinTimeout
-	if cfg.JoinTimeout <= 0 {
-		return fmt.Errorf("-join-timeout %s: want more than zero", cfg.JoinTimeout)
+	cfg.Paused = d.paused
+	cfg.Control = d.control
+	cfg.StartTimeout = d.startTimeout
+	cfg.Hold = d.hold
+	if cfg.StartTimeout <= 0 {
+		return fmt.Errorf("-start-timeout %s: want more than zero", cfg.StartTimeout)
 	}
-	if cfg.Coordinator == "" && cfg.WorkerName != "" {
-		return fmt.Errorf("-worker-name needs -coordinator")
+	if cfg.Hold < 0 {
+		return fmt.Errorf("-hold %s: want zero or more", cfg.Hold)
 	}
-	if cfg.Coordinator != "" {
-		if cfg.Segment.Count > 0 {
-			return fmt.Errorf("-segment and -coordinator together: the coordinator gives each worker its segment")
+	if cfg.Paused {
+		if cfg.Segment.Count < 1 {
+			return fmt.Errorf("-paused needs -segment: the worker must know its share of the test")
 		}
 		if !cfg.StartAt.IsZero() {
-			return fmt.Errorf("-start-at and -coordinator together: the coordinator starts every worker at once")
+			return fmt.Errorf("-start-at and -paused together: the coordinator starts every worker at once")
 		}
 	}
-	if cfg.Segment.Split() || cfg.Coordinator != "" {
+	if cfg.Segment.Split() || cfg.Paused {
 		where := "vegaload merge"
-		if cfg.Coordinator != "" {
+		if cfg.Paused {
 			where = "vegaload coordinate"
 		}
 		if len(cfg.Thresholds) > 0 || cfg.AbortOnBreach {
@@ -214,122 +229,92 @@ func fingerprint(cfg *runConfig) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// defaultWorkerName is the host name and the process id, so two workers on
-// one machine differ and a pod's name (its host name) shows in errors.
-func defaultWorkerName() string {
-	host, err := os.Hostname()
-	if err != nil || host == "" {
-		host = "worker"
-	}
-	return fmt.Sprintf("%s-%d", host, os.Getpid())
-}
-
-// workerLink is a worker's connection to its coordinator during a run.
+// workerLink is a paused worker's side of a run: its control API, and the
+// hooks the run uses to report numbers and to be stopped.
 type workerLink struct {
-	client *coord.Client
-
-	mu     sync.Mutex
-	reason string // why the coordinator stopped the run
-	failed bool   // the run as a whole failed
-	lost   error  // the coordinator could not be reached
+	w    *control.Worker
+	hold time.Duration
 }
 
-// joinCoordinator joins cfg.Coordinator, waits for every worker, and
-// applies this worker's segment to cfg. It returns an exit code and false
-// when the run must not start.
-func joinCoordinator(cfg *runConfig, stderr io.Writer) (int, bool) {
-	fp, err := fingerprint(cfg)
-	if err != nil {
-		fmt.Fprintf(stderr, "vegaload run: %v\n", err)
-		return 1, false
+// startWorker serves the control API, marks cfg's worker ready, and waits to
+// be started. It returns an exit code and false when the run must not
+// start: the worker was stopped, or was never started.
+func startWorker(cfg *runConfig, fp string, stderr io.Writer) (int, bool) {
+	info := control.Info{
+		Index: cfg.Segment.Index, Count: cfg.Segment.Count, Fingerprint: fp,
+		Executor: cfg.Executor, Planned: plannedDuration(cfg), Version: version,
 	}
-	name := cfg.WorkerName
-	if name == "" {
-		name = defaultWorkerName()
-	}
-	client, err := coord.NewClient(cfg.Coordinator, os.Getenv(coord.TokenEnv), name)
+	w := control.NewWorker(os.Getenv(control.TokenEnv), info)
+	ln, err := net.Listen("tcp", cfg.Control)
 	if err != nil {
-		fmt.Fprintf(stderr, "vegaload run: -coordinator: %v\n", err)
+		fmt.Fprintf(stderr, "vegaload run: -control: %v\n", err)
 		return 2, false
 	}
+	srv := &http.Server{Handler: w.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go srv.Serve(ln) //nolint:errcheck // Serve returns ErrServerClosed on Shutdown
+	if os.Getenv(control.TokenEnv) == "" {
+		fmt.Fprintf(stderr, "vegaload run: warning: %s is not set, so any process that can reach %s can start and stop this worker\n", control.TokenEnv, ln.Addr())
+	}
+	// A signal ends the worker the way a controller's stop would.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		if sig, ok := <-sigs; ok {
+			w.Stop("the worker received "+sig.String(), true)
+		}
+	}()
+	w.Ready()
+	cfg.worker = &workerLink{w: w, hold: cfg.Hold}
 	if cfg.OutputMode == "text" {
-		fmt.Fprintf(stderr, "vegaload run: worker %s joining %s and waiting for the other workers...\n", name, cfg.Coordinator)
+		fmt.Fprintf(stderr, "vegaload run: worker %s ready on %s; waiting to be started\n", cfg.Segment, ln.Addr())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.JoinTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.StartTimeout)
 	defer cancel()
-	resp, err := client.Join(ctx, coord.JoinRequest{
-		Fingerprint: fp, Executor: cfg.Executor, Planned: plannedDuration(cfg), Version: version,
-	})
-	if err != nil {
-		fmt.Fprintf(stderr, "vegaload run: %v\n", err)
+	at, err := w.WaitStart(ctx)
+	switch {
+	case errors.Is(err, control.ErrStopped):
+		reason, _, _ := w.Stopped()
+		fmt.Fprintf(stderr, "vegaload run: the worker was stopped before it started: %s\n", reason)
+		cfg.worker.finish(&runOutcome{reason: "stopped before it started"}, 1, stderr)
+		return 1, false
+	case err != nil:
+		fmt.Fprintf(stderr, "vegaload run: nobody started this worker within %s\n", cfg.StartTimeout)
+		cfg.worker.finish(&runOutcome{reason: "never started"}, 1, stderr)
 		return 1, false
 	}
-	link := &workerLink{client: client}
-	if err := applySegment(cfg, segment.Segment{Index: resp.Index, Count: resp.Count}); err != nil {
-		_ = client.Finish(context.Background(), nil, err.Error())
-		fmt.Fprintf(stderr, "vegaload run: %v\n", err)
-		return 2, false
+	// The controller sent a time on this worker's clock; wait for it, unless
+	// a stop arrives first.
+	if d := time.Until(at); d > 0 {
+		select {
+		case <-time.After(d):
+		case <-w.StopCh():
+			reason, _, _ := w.Stopped()
+			fmt.Fprintf(stderr, "vegaload run: the worker was stopped before it started: %s\n", reason)
+			cfg.worker.finish(&runOutcome{reason: "stopped before it started"}, 1, stderr)
+			return 1, false
+		}
 	}
-	cfg.worker = link
 	return 0, true
 }
 
-// follow sends a snapshot of the run every coord.ProgressInterval and
-// cancels the run when the coordinator says stop, or cannot be reached for
-// coord.DefaultSilence: a worker never keeps sending load that no one is
-// counting. The returned function stops it.
+// follow hands the run's numbers to the control API and lets a stop cancel
+// the run. The returned function detaches them.
 func (l *workerLink) follow(cancel context.CancelFunc, snapshot func(time.Duration) *report.Result, start time.Time) func() {
-	quit := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		lastOK := time.Now()
-		tick := time.NewTicker(coord.ProgressInterval)
-		defer tick.Stop()
-		for {
-			select {
-			case <-quit:
-				return
-			case <-tick.C:
-			}
-			res := snapshot(time.Since(start))
-			// The time series is only for the final report; leaving it out
-			// keeps a snapshot the same size all run long.
-			res.TimeSeries = nil
-			b, err := json.Marshal(res)
-			if err != nil {
-				continue
-			}
-			ctx, c := context.WithTimeout(context.Background(), coord.ProgressInterval*5)
-			resp, err := l.client.Progress(ctx, b)
-			c()
-			l.mu.Lock()
-			switch {
-			case err != nil && (coord.Refused(err) || time.Since(lastOK) > coord.DefaultSilence):
-				l.lost = err
-			case err != nil:
-			default:
-				lastOK = time.Now()
-				if resp.Stop {
-					l.reason, l.failed = resp.Reason, resp.Failed
-				}
-			}
-			stop := l.lost != nil || l.reason != ""
-			l.mu.Unlock()
-			if stop {
-				cancel()
-				return
-			}
+	return l.w.Attach(func() json.RawMessage {
+		res := snapshot(time.Since(start))
+		// The time series is only for the final report; leaving it out
+		// keeps a snapshot the same size all run long.
+		res.TimeSeries = nil
+		b, err := json.Marshal(res)
+		if err != nil {
+			return nil
 		}
-	}()
-	return func() {
-		close(quit)
-		<-done
-	}
+		return b
+	}, cancel)
 }
 
-// finish sends the worker's report, or why it has none, and returns the
-// worker's exit code.
+// finish records the worker's report, or why it has none, then stays up for
+// the coordinator to read it. It returns the worker's exit code.
 func (l *workerLink) finish(out *runOutcome, code int, stderr io.Writer) int {
 	var body json.RawMessage
 	errText := out.reason
@@ -344,24 +329,19 @@ func (l *workerLink) finish(out *runOutcome, code int, stderr io.Writer) int {
 	if errText == "" && body == nil {
 		errText = fmt.Sprintf("the run ended with exit code %d and no report", code)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	l.w.Finish(body, errText)
+	ctx, cancel := context.WithTimeout(context.Background(), l.hold)
 	defer cancel()
-	sendErr := l.client.Finish(ctx, body, errText)
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	if !l.w.WaitRelease(ctx) {
+		fmt.Fprintf(stderr, "vegaload run: nobody released this worker within %s; exiting\n", l.hold)
+	}
+	reason, failed, ok := l.w.Stopped()
 	switch {
-	case l.lost != nil:
-		fmt.Fprintf(stderr, "vegaload run: lost the coordinator, so this worker stopped: %v\n", l.lost)
+	case failed:
+		fmt.Fprintf(stderr, "vegaload run: the coordinator ended the run as failed: %s\n", reason)
 		return 1
-	case sendErr != nil:
-		fmt.Fprintf(stderr, "vegaload run: could not send the report to the coordinator: %v\n", sendErr)
-		return 1
-	case l.failed:
-		fmt.Fprintf(stderr, "vegaload run: the coordinator stopped the run: %s\n", l.reason)
-		return 1
-	case l.reason != "":
-		fmt.Fprintf(stderr, "vegaload run: the coordinator stopped the run early: %s\n", l.reason)
+	case ok:
+		fmt.Fprintf(stderr, "vegaload run: the coordinator stopped the run early: %s\n", reason)
 	}
 	return code
 }

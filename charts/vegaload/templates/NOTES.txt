@@ -10,9 +10,9 @@ Read the merged result of every worker (the same summary as a local run):
 
   kubectl logs -n {{ .Release.Namespace }} job/{{ include "vegaload.fullname" . }}-{{ .Release.Revision }}-coordinator
 
-The coordinator Job fails when a threshold is broken (exit code 3) or when a
-worker fails. A `helm upgrade` while this test runs removes its coordinator
-Service, so the workers stop.
+The controller Job fails when a threshold is broken (exit code 3) or when a
+worker fails. A `helm upgrade` while this test runs removes the workers'
+Service, so the controller can no longer reach them and the run fails.
 {{- else -}}
 A VegaLoad load test was started as the Job {{ include "vegaload.fullname" . }}-{{ .Release.Revision }} in namespace {{ .Release.Namespace }}.
 

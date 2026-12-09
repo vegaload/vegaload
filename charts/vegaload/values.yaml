@@ -38,19 +38,28 @@ scenario: ""
 scenarioFileName: scenario.vl.js
 
 # Split the test across several worker pods. 0 runs it in one pod. With N
-# workers, the chart adds a coordinator Job and its Service: the coordinator
-# gives each worker its share of the load (VUs, stage targets, rate and
-# max-vus are divided; each worker takes every N-th data row), starts them
-# all at once, judges run.thresholds on the merged numbers, and prints the
-# merged summary in its log. Its exit code is the test's verdict.
+# workers, the chart adds an indexed worker Job, a headless Service that
+# gives every worker a stable address, and a controller Job. Each worker
+# takes its own share of the load from its pod index (VUs, stage targets,
+# rate and max-vus are divided; each worker takes every N-th data row), sets
+# itself up, and waits paused. The controller waits until every worker is
+# ready, starts them all at the same moment, judges run.thresholds on the
+# merged numbers, and prints the merged summary in its log. Its exit code is
+# the test's verdict. Pods may start in any order, and a controller that
+# restarts picks up a run already going.
 distributed:
   workers: 0
-  port: 7090
-  # How long workers and coordinator wait for every worker to start.
-  joinTimeout: 5m
+  # The port of each worker's control API.
+  port: 7091
+  # How long the controller waits for every worker to be ready.
+  readyTimeout: 5m
+  # How far ahead the shared start is set.
+  startDelay: 3s
+  # How long a worker stays up after the run for the controller to read its report.
+  hold: 5m
   # Spread the workers over nodes when the cluster can.
   spreadWorkers: true
-  # The coordinator only merges numbers; it needs little.
+  # The controller only merges numbers; it needs little.
   coordinatorResources: {}
 
 # Stop the Job after this many seconds.

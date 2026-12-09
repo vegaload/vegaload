@@ -89,3 +89,26 @@ func (s Segment) Rows() (offset, stride uint64) {
 	}
 	return uint64(s.Index - 1), uint64(s.Count)
 }
+
+// ParseEnv is Parse with one more form, "env:NAME/n": the worker's number
+// is the 0-based index in the environment variable NAME, plus one. It lets
+// an indexed Kubernetes Job name each pod's segment with JOB_COMPLETION_INDEX.
+func ParseEnv(s string, getenv func(string) string) (Segment, error) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(s), "env:")
+	if !ok {
+		return Parse(s)
+	}
+	name, ns, ok := strings.Cut(rest, "/")
+	if !ok || name == "" {
+		return Segment{}, fmt.Errorf("%q: want env:NAME/n, for example env:JOB_COMPLETION_INDEX/6", s)
+	}
+	v := strings.TrimSpace(getenv(name))
+	if v == "" {
+		return Segment{}, fmt.Errorf("%q: the environment variable %s is not set", s, name)
+	}
+	i, err := strconv.Atoi(v)
+	if err != nil || i < 0 {
+		return Segment{}, fmt.Errorf("%q: %s is %q, want a whole number from 0", s, name, v)
+	}
+	return Parse(fmt.Sprintf("%d/%s", i+1, ns))
+}
