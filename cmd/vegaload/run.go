@@ -182,8 +182,10 @@ type runConfig struct {
 	// given), and then zero means no warm-up. Otherwise the warm-up is
 	// automatic (see autoGrace).
 	AbortOnBreach bool
-	AbortGrace    time.Duration
-	AbortGraceSet bool
+	// StopOnFailures is how long almost every request may fail before the run is stopped (-stop-on-failures).
+	StopOnFailures time.Duration
+	AbortGrace     time.Duration
+	AbortGraceSet  bool
 
 	// FR-CLI-14: judge the finished run against a baseline report the
 	// user supplies. Baseline is loaded when the flags are parsed, so a
@@ -312,6 +314,7 @@ func parseRunArgs(args []string) (*runConfig, error) {
 	fs.StringVar(&cfg.StatsAddr, "stats-addr", "", "serve the run's cumulative numbers as JSON at http://ADDR/stats, in the Harness k6 stats sidecar's shape, plus /healthz. \"9093\" or \"127.0.0.1:9093\" listens on this machine only, \":9093\" on every interface. Nothing is sent anywhere")
 	fs.DurationVar(&cfg.StatsLinger, "stats-linger", 0, "with -stats-addr: keep serving the final numbers this long after the run before exiting, e.g. 30s (Ctrl-C stops it)")
 
+	fs.DurationVar(&cfg.StopOnFailures, "stop-on-failures", defaultStopOnFailures, "stop the run, and exit 3, when almost every request (95% or more, at least 20) has failed for this long, such as a host that does not resolve. Failed calls are counted and the script goes on to its sleep, so a run like this is slow and harmless, but it measures nothing. 0 turns it off")
 	// FR-CLI-11: pass/fail thresholds.
 	fs.Var(&thresholdExprs, "threshold", "pass/fail threshold on the run, e.g. \"p95 < 300ms\", \"p95{step=\\\"login\\\"} < 300ms\" or \"p95{protocol=\\\"ftp\\\"} < 500ms\" (repeatable; metrics: "+strings.Join(threshold.MetricNames(), ", ")+"). A breach exits 3")
 	fs.BoolVar(&cfg.AbortOnBreach, "abort-on-breach", false, "stop the run as soon as a threshold is broken beyond recovery, and exit 3. Needs -threshold or -thresholds. Thresholds like \"failed < 5\" stop it at once; statistics like p95 or error_rate must stay broken for three seconds, after a warm-up. Thresholds that need the whole run (rps, total >=) wait for the end")
@@ -908,6 +911,19 @@ func runScenarioWithCollector(cfg *runConfig, collector *report.Collector) (*rep
 		}()
 		stopWatcher = func() { close(stop); <-watcherDone }
 	}
+	var failStop *report.AbortInfo
+	stopGuard := func() {}
+	if cfg.StopOnFailures > 0 {
+		stop := make(chan struct{})
+		guardDone := make(chan struct{})
+		go func() {
+			defer close(guardDone)
+			failStop = watchFailures(cfg.StopOnFailures, func(elapsed time.Duration) *report.Result {
+				return collector.Finish(ex.Name(), elapsed)
+			}, start, stop, cancel)
+		}()
+		stopGuard = func() { close(stop); <-guardDone }
+	}
 	stopFollow := func() {}
 	if cfg.worker != nil {
 		stopFollow = cfg.worker.follow(cancel, func(elapsed time.Duration) *report.Result {
@@ -918,6 +934,7 @@ func runScenarioWithCollector(cfg *runConfig, collector *report.Collector) (*rep
 	runErr := ex.Run(ctx, iter, collector)
 	genStats := gen.Stop()
 	stopWatcher()
+	stopGuard()
 	stopFollow()
 	elapsed := time.Since(start)
 	// teardown runs however the load ended: at its planned end, stopped by
@@ -954,6 +971,10 @@ func runScenarioWithCollector(cfg *runConfig, collector *report.Collector) (*rep
 	}
 	applyThresholds(cfg, result)
 	applyAbort(result, aborted)
+	if aborted == nil && failStop != nil {
+		result.Aborted = failStop
+		result.Warnings = append(result.Warnings, "stopped early: "+failStop.Observed+"; nothing useful was being measured")
+	}
 	applyBaseline(cfg, result)
 	applyDataFiles(cfg, result)
 	applyBreakpoint(ex, result)
@@ -1257,6 +1278,9 @@ func executeRun(cfg *runConfig, out *runOutcome) int {
 // line each. It is empty when the run passed every gate.
 func gateFailures(result *report.Result) []string {
 	var out []string
+	if a := result.Aborted; a != nil && a.Threshold == failureStopName {
+		out = append(out, "stopped early: "+a.Observed)
+	}
 	if result.ThresholdsPassed != nil && !*result.ThresholdsPassed {
 		out = append(out, "thresholds breached: "+strings.Join(breachedNames(result), "; "))
 	}

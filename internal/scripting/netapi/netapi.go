@@ -436,7 +436,7 @@ func (c *HTTPClient) Do(ctx context.Context, method, rawURL string, body []byte,
 	resp, err := client.Do(req)
 	if err != nil {
 		c.recordHTTP(ctx, row, time.Since(start), err, int64(len(body)), 0)
-		return nil, fmt.Errorf("netapi: %w", err)
+		return nil, &TransportError{Err: fmt.Errorf("netapi: %w", err)}
 	}
 	defer resp.Body.Close()
 
@@ -449,7 +449,7 @@ func (c *HTTPClient) Do(ctx context.Context, method, rawURL string, body []byte,
 		c.calls.RecordMeasure("http", protocol.TTFBMeasure, fb.TTFB())
 	}
 	if err != nil {
-		return nil, fmt.Errorf("netapi: reading response body: %w", err)
+		return nil, &TransportError{Err: fmt.Errorf("netapi: reading response body: %w", err)}
 	}
 
 	return &HTTPResponse{
@@ -458,6 +458,15 @@ func (c *HTTPClient) Do(ctx context.Context, method, rawURL string, body []byte,
 		Body:       data,
 	}, nil
 }
+
+// TransportError is a call that went out and got no usable answer: the host did not resolve, the connection was
+// refused or reset, the call timed out, or the body could not be read. The call is already counted as failed. A
+// script is not stopped by it: it gets a response with status 0 and goes on to its next step, such as sleep.
+// Anything else Do returns is a mistake in the call itself (a bad option or URL, a blocked host) and still throws.
+type TransportError struct{ Err error }
+
+func (e *TransportError) Error() string { return e.Err.Error() }
+func (e *TransportError) Unwrap() error { return e.Err }
 
 // recordHTTP counts one call under its row, such as "GET /users/{id}", and
 // reports whether it did.
