@@ -113,6 +113,7 @@ func MarkdownSummary(res *Result) string {
 			}
 		}
 	}
+	b.WriteString(breakpointMarkdown(res))
 	if bl := res.Baseline; bl != nil {
 		verdict := "within the baseline"
 		if !bl.Passed {

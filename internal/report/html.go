@@ -66,6 +66,7 @@ func renderHTML(res *Result) string {
 	b.WriteString(dataFilesSection(res))
 	b.WriteString(thresholdsSection(res))
 	b.WriteString(baselineSection(res))
+	b.WriteString(breakpointSection(res))
 	b.WriteString(checksSection(res))
 	b.WriteString(stepsSection(res))
 	b.WriteString(endpointsSection(res))

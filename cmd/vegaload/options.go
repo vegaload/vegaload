@@ -57,6 +57,34 @@ var scenarioOptions = []scenarioOption{
 		cfg.MaxVUs = n
 		return err
 	}},
+	{"startVUs", []string{"start-vus"}, func(cfg *runConfig, v any) error {
+		n, err := wholeNumber(v)
+		cfg.StartVUs = n
+		return err
+	}},
+	{"stepVUs", []string{"step-vus"}, func(cfg *runConfig, v any) error {
+		n, err := wholeNumber(v)
+		cfg.StepVUs = n
+		return err
+	}},
+	{"stepDuration", []string{"step-duration"}, func(cfg *runConfig, v any) error {
+		d, err := optionDuration(v)
+		cfg.StepDuration = d
+		return err
+	}},
+	{"breakErrorRate", []string{"break-error-rate"}, func(cfg *runConfig, v any) error {
+		n, ok := v.(float64)
+		if !ok || n < 0 || n > 1 {
+			return fmt.Errorf("want a fraction from 0 to 1, like 0.05, not %v", v)
+		}
+		cfg.BreakErrorRate = n
+		return nil
+	}},
+	{"breakP95", []string{"break-p95"}, func(cfg *runConfig, v any) error {
+		d, err := optionDuration(v)
+		cfg.BreakP95 = d
+		return err
+	}},
 	{"timeout", []string{"timeout"}, func(cfg *runConfig, v any) error {
 		d, err := optionDuration(v)
 		cfg.Timeout = d

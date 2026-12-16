@@ -593,3 +593,30 @@ func TestListProtocolsTool_CallsTheCLI(t *testing.T) {
 		t.Fatalf("args = %q", got)
 	}
 }
+
+func TestRunTestTool_PassesBreakpointFlags(t *testing.T) {
+	resultJSON, _ := json.Marshal(report.Result{Executor: "breakpoint"})
+	bin, argsFile := argRecordingBinary(t, string(resultJSON), 0)
+	tools := NewTools(bin)
+
+	_, err := callTool(t, tools, "run_test", map[string]any{
+		"target": "http://localhost:8080", "protocol": "http1", "no_report": true,
+		"executor": "breakpoint", "start_vus": 40, "step_vus": 40, "step_duration": "40s", "max_vus": 400,
+		"break_error_rate": 0.02, "break_p95": "2s",
+		"timeout": "10s", "method": "POST", "body": "{}", "headers": []string{"X-A: 1"},
+		"no_connection_reuse": true, "no_cookies": true, "no_url_grouping": true, "exact_percentiles": true,
+	})
+	if err != nil {
+		t.Fatalf("run_test returned error: %v", err)
+	}
+	args := readArgs(t, argsFile)
+	for _, want := range []string{
+		"-executor", "breakpoint", "-start-vus", "40", "-step-vus", "-step-duration", "40s", "-max-vus", "400",
+		"-break-error-rate", "0.02", "-break-p95", "2s", "-timeout", "10s", "-method", "POST", "-body", "-header", "X-A: 1",
+		"-no-connection-reuse", "-no-cookies", "-no-url-grouping", "-exact-percentiles",
+	} {
+		if !containsArg(args, want) {
+			t.Errorf("args %v missing %q", args, want)
+		}
+	}
+}

@@ -145,6 +145,11 @@ type Result struct {
 	// check_rate metric.
 	Checks []CheckResult `json:"checks,omitempty"`
 
+	// Breakpoint is the outcome of a breakpoint run: every step with what
+	// it measured, the last step that stayed healthy and the first that
+	// broke. It is omitted for any other executor.
+	Breakpoint *BreakpointResult `json:"breakpoint,omitempty"`
+
 	// DataFiles is the name and row count of each data file a protocol
 	// run read. It is omitted when the run had no -data, so that JSON
 	// stays the same. A cell is never recorded.
@@ -451,4 +456,50 @@ func WriteJSON(path string, res *Result) error {
 		return err
 	}
 	return os.WriteFile(path, data, 0o644)
+}
+
+// BreakpointResult is what a breakpoint run found. Each step's numbers
+// cover only the iterations that started in it. Survived is the last
+// healthy step: the most users, the highest RPS and the requests made up to
+// the end of that step that the application held. Broke is the first step
+// that was not healthy, and BrokeBecause says why. When no step broke,
+// Broke is nil and the application held up to the highest step the run was
+// allowed to reach.
+type BreakpointResult struct {
+	Steps []BreakpointStep `json:"steps"`
+	// Survived is nil when the very first step already broke.
+	Survived *BreakpointSurvived `json:"survived,omitempty"`
+	Broke    *BreakpointStep     `json:"broke,omitempty"`
+	// BrokeBecause is the reason Broke gives, repeated here for a reader of
+	// the JSON that looks only at the top of the block.
+	BrokeBecause string `json:"broke_because,omitempty"`
+	// Limits are what made a step broken.
+	MaxErrorRate float64       `json:"max_error_rate"`
+	MaxP95       time.Duration `json:"max_p95_ns"`
+}
+
+// BreakpointSurvived is the load the application held.
+type BreakpointSurvived struct {
+	VUs int `json:"vus"`
+	// RPS is the request rate of the last healthy step. PeakRPS is the
+	// highest rate of any healthy step.
+	RPS     float64 `json:"rps"`
+	PeakRPS float64 `json:"peak_rps"`
+	// Requests is every request made through the end of the last healthy
+	// step, the broken step excluded.
+	Requests int64 `json:"requests"`
+}
+
+// BreakpointStep is one step of a breakpoint run.
+type BreakpointStep struct {
+	Step      int           `json:"step"`
+	VUs       int           `json:"vus"`
+	Duration  time.Duration `json:"duration_ns"`
+	Requests  int64         `json:"requests"`
+	Failed    int64         `json:"failed"`
+	ErrorRate float64       `json:"error_rate"`
+	RPS       float64       `json:"rps"`
+	P95       time.Duration `json:"p95_ns"`
+	Broken    bool          `json:"broken"`
+	Reason    string        `json:"reason,omitempty"`
 }

@@ -130,6 +130,8 @@ func applySegment(cfg *runConfig, seg segment.Segment) error {
 		return nil
 	}
 	switch cfg.Executor {
+	case "breakpoint":
+		return fmt.Errorf("-executor breakpoint cannot be split over workers: each step is judged on one machine's numbers. Run it on one worker, or use -executor step with -segment")
 	case "fixed-vus":
 		if err := need("-vus", cfg.VUs); err != nil {
 			return err

@@ -473,6 +473,8 @@ func buildRunStarted(cfg *runConfig, executor string, duration time.Duration) st
 		for _, s := range cfg.Stages {
 			rs.Stages = append(rs.Stages, stream.Stage{Target: s.Target, Duration: s.Duration.String()})
 		}
+	case "breakpoint":
+		rs.VUs = concurrencyHint(cfg)
 	default:
 		rs.VUs = cfg.VUs
 	}
