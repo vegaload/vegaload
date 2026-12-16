@@ -91,15 +91,33 @@ func createScenarioTool(exePath string) Tool {
 // --- run_test : wraps `vegaload run` ---
 
 type runTestArgs struct {
-	ScenarioPath  string   `json:"scenario_path,omitempty"`
-	Target        string   `json:"target,omitempty"`
-	Protocol      string   `json:"protocol,omitempty"`
-	Executor      string   `json:"executor,omitempty"`
-	VUs           int      `json:"vus,omitempty"`
-	Duration      string   `json:"duration,omitempty"`
-	Stages        string   `json:"stages,omitempty"`
-	Rate          float64  `json:"rate,omitempty"`
-	MaxVUs        int      `json:"max_vus,omitempty"`
+	ScenarioPath string  `json:"scenario_path,omitempty"`
+	Target       string  `json:"target,omitempty"`
+	Protocol     string  `json:"protocol,omitempty"`
+	Executor     string  `json:"executor,omitempty"`
+	VUs          int     `json:"vus,omitempty"`
+	Duration     string  `json:"duration,omitempty"`
+	Stages       string  `json:"stages,omitempty"`
+	Rate         float64 `json:"rate,omitempty"`
+	MaxVUs       int     `json:"max_vus,omitempty"`
+
+	// The breakpoint executor (`-executor breakpoint`).
+	StartVUs       int      `json:"start_vus,omitempty"`
+	StepVUs        int      `json:"step_vus,omitempty"`
+	StepDuration   string   `json:"step_duration,omitempty"`
+	BreakErrorRate *float64 `json:"break_error_rate,omitempty"`
+	BreakP95       string   `json:"break_p95,omitempty"`
+
+	// Request shape and measuring options of `vegaload run`.
+	Timeout           string   `json:"timeout,omitempty"`
+	Method            string   `json:"method,omitempty"`
+	Body              string   `json:"body,omitempty"`
+	Headers           []string `json:"headers,omitempty"`
+	NoConnectionReuse bool     `json:"no_connection_reuse,omitempty"`
+	NoCookies         bool     `json:"no_cookies,omitempty"`
+	NoURLGrouping     bool     `json:"no_url_grouping,omitempty"`
+	ExactPercentiles  bool     `json:"exact_percentiles,omitempty"`
+
 	AllowTargets  []string `json:"allow_targets,omitempty"`
 	Yes           bool     `json:"yes,omitempty"`
 	ReportPath    string   `json:"report_path,omitempty"`
@@ -149,36 +167,49 @@ func runTestTool(exePath string) Tool {
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"scenario_path":   map[string]any{"type": "string", "description": "path to a scenario file (mutually exclusive with target/protocol)"},
-				"target":          map[string]any{"type": "string", "description": "target URL or host:port (protocol-direct mode)"},
-				"protocol":        map[string]any{"type": "string", "description": "http1, http2, grpc, websocket, mqtt, kafka, postgres, mysql, redis, rabbitmq, ftp, sftp, tcp, or udp (protocol-direct mode). Call list_protocols for the options and examples."},
-				"options":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "driver options, each \"key=value\" (protocol-direct mode). Each protocol has its own keys"},
-				"executor":        map[string]any{"type": "string", "description": "fixed-vus (default), ramp, step, constant-arrival-rate (fixed iterations per second), or ramping-arrival-rate (iterations per second that climb, spike and fall along stages)"},
-				"vus":             map[string]any{"type": "integer", "description": "virtual users (fixed-vus)"},
-				"duration":        map[string]any{"type": "string", "description": "run duration, e.g. \"30s\" (fixed-vus, constant-arrival-rate)"},
-				"stages":          map[string]any{"type": "string", "description": "comma-separated target:duration stages for ramp/step, e.g. \"10:30s,0:10s\". For ramping-arrival-rate the target is iterations per second, e.g. \"50:5s,200:5s,600:3s,200:4s,50:3s\" (the rate moves in a straight line to each target; set max_vus)"},
-				"rate":            map[string]any{"type": "number", "description": "iterations per second (constant-arrival-rate); the starting rate of the stages for ramping-arrival-rate (default 0)"},
-				"max_vus":         map[string]any{"type": "integer", "description": "max concurrent VUs (constant-arrival-rate, ramping-arrival-rate)"},
-				"allow_targets":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "additional hosts allowed without confirmation"},
-				"yes":             map[string]any{"type": "boolean", "description": "skip the confirmation gate for a non-allowlisted target"},
-				"report_path":     map[string]any{"type": "string", "description": "where to write the self-contained HTML report (default: a generated name)"},
-				"no_report":       map[string]any{"type": "boolean", "description": "skip writing the HTML report"},
-				"thresholds":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "pass/fail thresholds, each \"[name:] metric operator value\", e.g. \"p95 < 300ms\" or \"error_rate < 1%\". Metrics: p50, p90, p95, p99, mean, min, max, error_rate, rps, failed, total, check_rate (share of check() calls that passed). To target one named step() of a scenario, add a selector, e.g. \"p95{step=\\\"login\\\"} < 300ms\". To target one protocol, or one operation, use \"p95{protocol=\\\"ftp\\\"} < 500ms\" or \"error_rate{protocol=\\\"ftp\\\",op=\\\"roundtrip\\\"} < 1%\". check_rate cannot target a step or a protocol"},
-				"abort_on_breach": map[string]any{"type": "boolean", "description": "needs thresholds. Stop the run early, as soon as a threshold is broken beyond recovery (such as \"failed < 5\", or a p95 or error_rate that stays broken after a warm-up). The result then has aborted with the threshold and the time, and thresholds_passed false. Thresholds that need the whole run (rps, total >=) wait for the end"},
-				"abort_grace":     map[string]any{"type": "string", "description": "with abort_on_breach: a duration like \"5s\". The warm-up in which p95, error_rate and other statistics are not judged (default 5s, or a quarter of the run if shorter)"},
-				"baseline_path":   map[string]any{"type": "string", "description": "path to a JSON report of an earlier run (from `-out`) to compare this run with. If p95 or the error rate is worse by more than max_regression, the result has baseline.passed false"},
-				"data_files":      dataFilesSchema,
-				"env":             envSchema,
-				"secret_env":      secretEnvSchema,
-				"junit_path":      map[string]any{"type": "string", "description": "also write a JUnit XML file here: each threshold, check and the baseline gate is one test case"},
-				"max_regression":  map[string]any{"type": "number", "description": "with baseline_path: how many percent worse than the baseline p95 and error rate may be (default 0: any increase fails)"},
-				"live":            map[string]any{"type": "boolean", "description": "show the run in the live view even when CI is set or stream_file or stream_push is given. The live view is already the default when none is given"},
-				"no-live":         map[string]any{"type": "boolean", "description": "do not stream to the live view or open a browser"},
-				"no-open":         map[string]any{"type": "boolean", "description": "stream to the live view but do not open a browser tab"},
-				"stream_file":     map[string]any{"type": "string", "description": "write the run as NDJSON events (vegaload.io/stream/v1) to this path, or \"auto\" for .vegaload/runs/<run id>.ndjson. Turns the live view off unless live is set"},
-				"stream_push":     map[string]any{"type": "string", "description": "ingest URL(s) to POST the run's events to, comma-separated. https unless the host is loopback. The Bearer token comes from VEGALOAD_STREAM_TOKEN in the server's environment, never from here. Turns the live view off unless live is set"},
-				"run_id":          map[string]any{"type": "string", "description": "the id used on stream events (A-Z a-z 0-9 . _ -, up to 64; default: random)"},
-				"labels":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "labels for every stream event, each \"key=value\""},
+				"scenario_path":       map[string]any{"type": "string", "description": "path to a scenario file (mutually exclusive with target/protocol)"},
+				"target":              map[string]any{"type": "string", "description": "target URL or host:port (protocol-direct mode)"},
+				"protocol":            map[string]any{"type": "string", "description": "http1, http2, grpc, websocket, mqtt, kafka, postgres, mysql, redis, rabbitmq, ftp, sftp, tcp, or udp (protocol-direct mode). Call list_protocols for the options and examples."},
+				"options":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "driver options, each \"key=value\" (protocol-direct mode). Each protocol has its own keys"},
+				"executor":            map[string]any{"type": "string", "description": "fixed-vus (default), ramp, step, constant-arrival-rate (fixed iterations per second), ramping-arrival-rate (iterations per second that climb, spike and fall along stages), or breakpoint (add users step by step until the application breaks; see step_vus)"},
+				"start_vus":           map[string]any{"type": "integer", "description": "breakpoint: users at the first step (default: step_vus)"},
+				"step_vus":            map[string]any{"type": "integer", "description": "breakpoint: users added at each step (default 10). \"Add 40 users every 40 seconds\" is step_vus 40 with step_duration \"40s\""},
+				"step_duration":       map[string]any{"type": "string", "description": "breakpoint: how long each step holds its users, e.g. \"40s\" (default 30s)"},
+				"break_error_rate":    map[string]any{"type": "number", "description": "breakpoint: a step is broken when its error rate is above this fraction, 0.05 being 5% (default 0.05)"},
+				"break_p95":           map[string]any{"type": "string", "description": "breakpoint: a step is broken when its p95 latency is above this, e.g. \"2s\" (default 5s)"},
+				"timeout":             map[string]any{"type": "string", "description": "time limit for each request, e.g. \"10s\" (default 30s). A request that runs out of time fails with the reason timeout"},
+				"method":              map[string]any{"type": "string", "description": "HTTP verb, or the full gRPC method (protocol-direct mode)"},
+				"body":                map[string]any{"type": "string", "description": "request body (protocol-direct mode)"},
+				"headers":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "request headers, each \"Key: Value\" (protocol-direct mode)"},
+				"no_connection_reuse": map[string]any{"type": "boolean", "description": "open a new connection for every HTTP request, to measure connection setup on purpose"},
+				"no_cookies":          map[string]any{"type": "boolean", "description": "turn off each scenario VU's cookie jar"},
+				"no_url_grouping":     map[string]any{"type": "boolean", "description": "keep each HTTP call's URL path as it is in its endpoint row, instead of grouping ids as {id}"},
+				"exact_percentiles":   map[string]any{"type": "boolean", "description": "keep every sample for exact percentiles; memory grows with the request count, so use it for small runs"},
+				"vus":                 map[string]any{"type": "integer", "description": "virtual users (fixed-vus)"},
+				"duration":            map[string]any{"type": "string", "description": "run duration, e.g. \"30s\" (fixed-vus, constant-arrival-rate)"},
+				"stages":              map[string]any{"type": "string", "description": "comma-separated target:duration stages for ramp/step, e.g. \"10:30s,0:10s\". For ramping-arrival-rate the target is iterations per second, e.g. \"50:5s,200:5s,600:3s,200:4s,50:3s\" (the rate moves in a straight line to each target; set max_vus)"},
+				"rate":                map[string]any{"type": "number", "description": "iterations per second (constant-arrival-rate); the starting rate of the stages for ramping-arrival-rate (default 0)"},
+				"max_vus":             map[string]any{"type": "integer", "description": "max concurrent VUs (constant-arrival-rate, ramping-arrival-rate)"},
+				"allow_targets":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "additional hosts allowed without confirmation"},
+				"yes":                 map[string]any{"type": "boolean", "description": "skip the confirmation gate for a non-allowlisted target"},
+				"report_path":         map[string]any{"type": "string", "description": "where to write the self-contained HTML report (default: a generated name)"},
+				"no_report":           map[string]any{"type": "boolean", "description": "skip writing the HTML report"},
+				"thresholds":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "pass/fail thresholds, each \"[name:] metric operator value\", e.g. \"p95 < 300ms\" or \"error_rate < 1%\". Metrics: p50, p90, p95, p99, mean, min, max, error_rate, rps, failed, total, check_rate (share of check() calls that passed). To target one named step() of a scenario, add a selector, e.g. \"p95{step=\\\"login\\\"} < 300ms\". To target one protocol, or one operation, use \"p95{protocol=\\\"ftp\\\"} < 500ms\" or \"error_rate{protocol=\\\"ftp\\\",op=\\\"roundtrip\\\"} < 1%\". check_rate cannot target a step or a protocol"},
+				"abort_on_breach":     map[string]any{"type": "boolean", "description": "needs thresholds. Stop the run early, as soon as a threshold is broken beyond recovery (such as \"failed < 5\", or a p95 or error_rate that stays broken after a warm-up). The result then has aborted with the threshold and the time, and thresholds_passed false. Thresholds that need the whole run (rps, total >=) wait for the end"},
+				"abort_grace":         map[string]any{"type": "string", "description": "with abort_on_breach: a duration like \"5s\". The warm-up in which p95, error_rate and other statistics are not judged (default 5s, or a quarter of the run if shorter)"},
+				"baseline_path":       map[string]any{"type": "string", "description": "path to a JSON report of an earlier run (from `-out`) to compare this run with. If p95 or the error rate is worse by more than max_regression, the result has baseline.passed false"},
+				"data_files":          dataFilesSchema,
+				"env":                 envSchema,
+				"secret_env":          secretEnvSchema,
+				"junit_path":          map[string]any{"type": "string", "description": "also write a JUnit XML file here: each threshold, check and the baseline gate is one test case"},
+				"max_regression":      map[string]any{"type": "number", "description": "with baseline_path: how many percent worse than the baseline p95 and error rate may be (default 0: any increase fails)"},
+				"live":                map[string]any{"type": "boolean", "description": "show the run in the live view even when CI is set or stream_file or stream_push is given. The live view is already the default when none is given"},
+				"no-live":             map[string]any{"type": "boolean", "description": "do not stream to the live view or open a browser"},
+				"no-open":             map[string]any{"type": "boolean", "description": "stream to the live view but do not open a browser tab"},
+				"stream_file":         map[string]any{"type": "string", "description": "write the run as NDJSON events (vegaload.io/stream/v1) to this path, or \"auto\" for .vegaload/runs/<run id>.ndjson. Turns the live view off unless live is set"},
+				"stream_push":         map[string]any{"type": "string", "description": "ingest URL(s) to POST the run's events to, comma-separated. https unless the host is loopback. The Bearer token comes from VEGALOAD_STREAM_TOKEN in the server's environment, never from here. Turns the live view off unless live is set"},
+				"run_id":              map[string]any{"type": "string", "description": "the id used on stream events (A-Z a-z 0-9 . _ -, up to 64; default: random)"},
+				"labels":              map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "labels for every stream event, each \"key=value\""},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -218,6 +249,41 @@ func runTestTool(exePath string) Tool {
 			}
 			if in.MaxVUs > 0 {
 				args = append(args, "-max-vus", strconv.Itoa(in.MaxVUs))
+			}
+			if in.StartVUs > 0 {
+				args = append(args, "-start-vus", strconv.Itoa(in.StartVUs))
+			}
+			if in.StepVUs > 0 {
+				args = append(args, "-step-vus", strconv.Itoa(in.StepVUs))
+			}
+			if in.StepDuration != "" {
+				args = append(args, "-step-duration", in.StepDuration)
+			}
+			if in.BreakErrorRate != nil {
+				args = append(args, "-break-error-rate", strconv.FormatFloat(*in.BreakErrorRate, 'f', -1, 64))
+			}
+			if in.BreakP95 != "" {
+				args = append(args, "-break-p95", in.BreakP95)
+			}
+			if in.Timeout != "" {
+				args = append(args, "-timeout", in.Timeout)
+			}
+			if in.Method != "" {
+				args = append(args, "-method", in.Method)
+			}
+			if in.Body != "" {
+				args = append(args, "-body", in.Body)
+			}
+			for _, h := range in.Headers {
+				args = append(args, "-header", h)
+			}
+			for flagName, on := range map[string]bool{
+				"-no-connection-reuse": in.NoConnectionReuse, "-no-cookies": in.NoCookies,
+				"-no-url-grouping": in.NoURLGrouping, "-exact-percentiles": in.ExactPercentiles,
+			} {
+				if on {
+					args = append(args, flagName)
+				}
 			}
 			if in.Target != "" {
 				args = append(args, "-target", in.Target)

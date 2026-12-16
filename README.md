@@ -143,6 +143,18 @@ vegaload run -target http://127.0.0.1:8080/widgets -protocol http1 -no-connectio
   -executor constant-arrival-rate -rate 50 -max-vus 10 -duration 5s
 ```
 
+### Find the breaking point
+
+`-executor breakpoint` adds users step by step until the application breaks, and reports how much it survived. Each step holds its users for `-step-duration`, then adds `-step-vus` more, up to `-max-vus`. A step is judged only on the requests that started inside it. It is broken when no request finished, when its error rate is above `-break-error-rate` (default 5%), or when its p95 is above `-break-p95` (default 5s). The run stops at the first broken step.
+
+```bash
+# 40 more users every 40 seconds, until the host breaks or 2000 users run.
+vegaload run -target https://my.host/api -protocol http1 -executor breakpoint \
+  -step-vus 40 -step-duration 40s -max-vus 2000
+```
+
+The result has a `breakpoint` block: a row for every step, the last healthy step (users, RPS, requests survived up to it) and the step that broke, with the reason. The text summary, the HTML report and the markdown summary show it. A request here is one iteration: one call with `-target`, one pass of the scenario otherwise. The safety cap `-cap-vus` still applies. A breakpoint run cannot be split with `-segment`, because each step is judged on one machine's numbers. Run enough generator capacity: if the machine is overloaded the warning says so, and the numbers show its limits, not the target's.
+
 ### Test a raw TCP or UDP service
 
 For a service that speaks its own protocol, use the `tcp` or `udp` driver.
@@ -870,7 +882,7 @@ allowlist protocol-direct mode's `-target` uses, just enforced per call
 since a script's own targets aren't known until it runs. A scenario with no
 network calls at all is still useful for pure per-iteration logic against
 VegaLoad's VU pool and executor shapes (fixed-VU, ramp, step,
-constant-arrival-rate) —
+constant-arrival-rate, breakpoint) —
 [`examples/scenarios/smoke.vl.js`](./examples/scenarios/smoke.vl.js) is a
 minimal one:
 
@@ -1104,7 +1116,7 @@ export const options = {
 options = {"vus": 10, "duration": "30s", "thresholds": ["p95 < 300ms"]}
 ```
 
-The keys are `executor`, `vus`, `duration`, `stages`, `rate`, `maxVUs` (`max_vus` in Python), `timeout` and `thresholds`. Each one does what the run flag of the same name does. Durations are text, like `"30s"`. `stages` is a list of `{target, duration}`, or the `-stages` text. `thresholds` is a list of threshold expressions. A flag on the command line wins over the option. An unknown key is an error that lists the keys. The options are read from the script's top-level code, which must not make calls.
+The keys are `executor`, `vus`, `duration`, `stages`, `rate`, `maxVUs` (`max_vus` in Python), `startVUs`, `stepVUs`, `stepDuration`, `breakErrorRate`, `breakP95`, `timeout` and `thresholds`. Each one does what the run flag of the same name does. Durations are text, like `"30s"`. `stages` is a list of `{target, duration}`, or the `-stages` text. `thresholds` is a list of threshold expressions. A flag on the command line wins over the option. An unknown key is an error that lists the keys. The options are read from the script's top-level code, which must not make calls.
 
 ### Call other protocols from a scenario
 

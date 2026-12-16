@@ -76,12 +76,17 @@ A scenario file can set `executor`, `vus`, `duration`, `stages`, `rate`, `maxVUs
 
 | Flag | Meaning |
 | --- | --- |
-| `-executor` | `fixed-vus` (default), `ramp`, `step`, `constant-arrival-rate` or `ramping-arrival-rate`. |
+| `-executor` | `fixed-vus` (default), `ramp`, `step`, `constant-arrival-rate`, `ramping-arrival-rate` or `breakpoint`. |
 | `-vus` | Number of virtual users. Default `1`. For `ramp` and `step`, this is the size of the scripting pool. |
 | `-duration` | Run length for `fixed-vus` and `constant-arrival-rate`. Default `10s`. |
 | `-stages` | Stages for `ramp`, `step` and `ramping-arrival-rate`, as `target:duration` pairs, for example `10:30s,0:10s`. The target is a VU count for `ramp` and `step`, and iterations per second for `ramping-arrival-rate`. |
 | `-rate` | Iterations per second, for `constant-arrival-rate`. For `ramping-arrival-rate` it is the rate the first stage starts from (default `0`). |
-| `-max-vus` | Most users that may run at once, for `constant-arrival-rate` and `ramping-arrival-rate`. A split arrival-rate test requires at least one per worker. |
+| `-max-vus` | Most users that may run at once, for `constant-arrival-rate`, `ramping-arrival-rate` and `breakpoint` (where the run stops here if nothing broke). A split arrival-rate test requires at least one per worker. |
+| `-start-vus` | `breakpoint`: users in the first step. Default: `-step-vus`. |
+| `-step-vus` | `breakpoint`: users added at each step. Default `10`. |
+| `-step-duration` | `breakpoint`: how long each step holds its users. Default `30s`. |
+| `-break-error-rate` | `breakpoint`: a step is broken when its error rate is above this fraction. Default `0.05`. |
+| `-break-p95` | `breakpoint`: a step is broken when its p95 latency is above this. Default `5s`. |
 
 ### Pass and fail
 

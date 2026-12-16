@@ -346,7 +346,7 @@ export default function () {}
 	}
 
 	for src, want := range map[string]string{
-		`export const options = { vu: 3 };`:                       `options: unknown key "vu" (allowed: executor, vus, duration, stages, rate, maxVUs, timeout, thresholds)`,
+		`export const options = { vu: 3 };`:                       `options: unknown key "vu" (allowed: executor, vus, duration, stages, rate, maxVUs, startVUs, stepVUs, stepDuration, breakErrorRate, breakP95, timeout, thresholds)`,
 		`export const options = { vus: 2.5 };`:                    "options.vus: want a whole number",
 		`export const options = { duration: 30 };`:                `options.duration: want a duration, like "30s"`,
 		`export const options = { thresholds: ["p95 <"] };`:       "options.thresholds:",

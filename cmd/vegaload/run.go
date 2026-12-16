@@ -122,12 +122,20 @@ type runConfig struct {
 	// callRecorder is where scripted VUs and -protocol mode report each call.
 	callRecorder netapi.CallRecorder
 
-	Executor string // fixed-vus, ramp, step, constant-arrival-rate, ramping-arrival-rate
+	Executor string // fixed-vus, ramp, step, constant-arrival-rate, ramping-arrival-rate, breakpoint
 	VUs      int
 	Duration time.Duration
 	Stages   []engine.Stage
 	Rate     float64
 	MaxVUs   int
+
+	// The breakpoint executor: users at the first step, users added per
+	// step, how long each step lasts, and what makes a step broken.
+	StartVUs       int
+	StepVUs        int
+	StepDuration   time.Duration
+	BreakErrorRate float64
+	BreakP95       time.Duration
 
 	Target   protocol.Target
 	Protocol string
@@ -254,12 +262,17 @@ func parseRunArgs(args []string) (*runConfig, error) {
 	var thresholdExprs repeatedFlags
 	var thresholdsFile string
 
-	fs.StringVar(&cfg.Executor, "executor", "fixed-vus", "load shape: fixed-vus, ramp, step, constant-arrival-rate, ramping-arrival-rate")
+	fs.StringVar(&cfg.Executor, "executor", "fixed-vus", "load shape: fixed-vus, ramp, step, constant-arrival-rate, ramping-arrival-rate, breakpoint")
 	fs.IntVar(&cfg.VUs, "vus", 1, "number of virtual users (fixed-vus; also the scripting VU pool size for ramp/step)")
 	fs.DurationVar(&cfg.Duration, "duration", 10*time.Second, "run duration (fixed-vus, constant-arrival-rate)")
 	fs.StringVar(&stagesRaw, "stages", "", "comma-separated target:duration stages for ramp/step, e.g. 10:30s,0:10s")
 	fs.Float64Var(&cfg.Rate, "rate", 0, "iterations per second (constant-arrival-rate); the starting rate of -stages for ramping-arrival-rate (default 0)")
 	fs.IntVar(&cfg.MaxVUs, "max-vus", 0, "max concurrent VUs (constant-arrival-rate, ramping-arrival-rate); must be at least the worker count for a split arrival-rate test")
+	fs.IntVar(&cfg.StartVUs, "start-vus", 0, "breakpoint: users at the first step (default: -step-vus)")
+	fs.IntVar(&cfg.StepVUs, "step-vus", 10, "breakpoint: users added at each step. -max-vus is the highest step (default -cap-vus)")
+	fs.DurationVar(&cfg.StepDuration, "step-duration", 30*time.Second, "breakpoint: how long each step holds its users, e.g. 40s")
+	fs.Float64Var(&cfg.BreakErrorRate, "break-error-rate", engine.DefaultBreakErrorRate, "breakpoint: a step is broken when its error rate is above this fraction, 0.05 being 5%")
+	fs.DurationVar(&cfg.BreakP95, "break-p95", engine.DefaultBreakP95, "breakpoint: a step is broken when its p95 latency is above this")
 	fs.StringVar(&cfg.Target.URL, "target", "", "target URL or host:port (protocol-direct mode; omit if a scenario file is given)")
 	fs.StringVar(&cfg.Protocol, "protocol", "", protocolList()+" (protocol-direct mode)")
 	fs.StringVar(&method, "method", "", "HTTP verb, or the full gRPC method (e.g. /package.Service/Method)")
@@ -520,8 +533,10 @@ func buildExecutor(cfg *runConfig) (engine.Executor, error) {
 			return nil, fmt.Errorf("-rate %g: want zero or more (it is the starting rate of -stages)", cfg.Rate)
 		}
 		return engine.RampingArrivalRate{StartRate: cfg.Rate, Stages: cfg.Stages, MaxVUs: cfg.MaxVUs}, nil
+	case "breakpoint":
+		return newBreakpoint(cfg)
 	default:
-		return nil, fmt.Errorf("unknown -executor %q (want fixed-vus, ramp, step, constant-arrival-rate, or ramping-arrival-rate)", cfg.Executor)
+		return nil, fmt.Errorf("unknown -executor %q (want fixed-vus, ramp, step, constant-arrival-rate, ramping-arrival-rate, or breakpoint)", cfg.Executor)
 	}
 }
 
@@ -553,6 +568,8 @@ func shapeSummary(cfg *runConfig) string {
 		parts = append(parts, fmt.Sprintf("%s=%g/s", rate, rs.Rate), fmt.Sprintf("max-vus=%d", max(rs.VUs, 1)))
 	case "ramp", "step":
 		parts = append(parts, fmt.Sprintf("peak vus=%d", rs.VUs))
+	case "breakpoint":
+		parts = append(parts, fmt.Sprintf("+%d vus every %s up to %d", cfg.StepVUs, cfg.StepDuration, rs.VUs))
 	default:
 		parts = append(parts, fmt.Sprintf("vus=%d", rs.VUs))
 	}
@@ -578,6 +595,11 @@ func concurrencyHint(cfg *runConfig) int {
 			}
 		}
 		return max
+	case "breakpoint":
+		if cfg.MaxVUs > 0 {
+			return cfg.MaxVUs
+		}
+		return cfg.Limits.MaxVUs
 	default:
 		return cfg.VUs
 	}
@@ -913,6 +935,7 @@ func runScenarioWithCollector(cfg *runConfig, collector *report.Collector) (*rep
 		// signal's. No threshold or baseline is judged on a partial run.
 		partial := collector.Finish(ex.Name(), elapsed)
 		applyGenerator(partial, genStats, collector.DroppedPercent())
+		applyBreakpoint(ex, partial)
 		partial.Interrupted = true
 		partial.Warnings = append(partial.Warnings, interruptedWarning(elapsed, ex.Duration()))
 		if teardownErr != nil {
@@ -933,6 +956,7 @@ func runScenarioWithCollector(cfg *runConfig, collector *report.Collector) (*rep
 	applyAbort(result, aborted)
 	applyBaseline(cfg, result)
 	applyDataFiles(cfg, result)
+	applyBreakpoint(ex, result)
 	return result, nil
 }
 
@@ -1400,6 +1424,7 @@ func printResult(w io.Writer, r *report.Result) {
 	printErrorKinds(w, r)
 	printIterations(w, r)
 	printChecks(w, r)
+	printBreakpoint(w, r)
 	printSteps(w, r)
 	printEndpoints(w, r)
 	printDataFiles(w, r)

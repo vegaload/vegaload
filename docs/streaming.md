@@ -51,7 +51,7 @@ Every stream ends with exactly one of `run.finished` or `run.failed`, including 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `name` | string | The scenario file's base name, or `PROTOCOL TARGET` in protocol-direct mode. |
-| `executor` | string | `fixed-vus`, `ramp`, `step` or `constant-arrival-rate`. |
+| `executor` | string | `fixed-vus`, `ramp`, `step`, `constant-arrival-rate`, `ramping-arrival-rate` or `breakpoint`. |
 | `vus` | integer | Fixed-vus: the user count. Ramp, step and arrival-rate: the peak (or `max-vus`). Optional. |
 | `rate` | number | Iterations per second, for `constant-arrival-rate`. Optional. |
 | `duration` | string | Planned length, a Go duration such as `30s`. |
