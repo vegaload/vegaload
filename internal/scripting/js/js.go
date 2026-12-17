@@ -889,9 +889,31 @@ func (v *VU) doHTTPRequest(vm *goja.Runtime, method, url, urlName string, opts r
 		Group:              v.group(),
 	})
 	if err != nil {
+		var transport *netapi.TransportError
+		if errors.As(err, &transport) {
+			return v.failedHTTPResponse(vm, err)
+		}
 		throw(vm, err)
 	}
 	return v.wrapHTTPResponse(vm, resp)
+}
+
+// failedHTTPResponse is what a script gets for a call that reached no answer (DNS failure, refused connection,
+// timeout): status 0, ok false, an empty body and the reason in `error`. The call is already counted as failed. The
+// script is not stopped, so it reaches its checks and its sleep, as it does for any other failed call. json() on it
+// throws, as it does for any body that is not JSON.
+func (v *VU) failedHTTPResponse(vm *goja.Runtime, err error) goja.Value {
+	o := vm.NewObject()
+	_ = o.Set("status", 0)
+	_ = o.Set("ok", false)
+	_ = o.Set("body", "")
+	_ = o.Set("error", secrets.Redact(err.Error()))
+	_ = o.Set("headers", vm.NewObject())
+	_ = o.Set("json", func(goja.FunctionCall) goja.Value {
+		throw(vm, errors.New("js: response.json(): the call failed and has no body: "+secrets.Redact(err.Error())))
+		return goja.Undefined()
+	})
+	return o
 }
 
 // wrapHTTPResponse turns a netapi.HTTPResponse into the JS object a

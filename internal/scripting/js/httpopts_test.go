@@ -71,20 +71,18 @@ func TestHTTPGlobal_TimeoutRedirectsAndParams(t *testing.T) {
 	srv, _ := optionsServer(t)
 	res := runHTTPOnce(t, `
 		export default function () {
-			let timedOut = false;
-			try { http.get("`+srv.URL+`/slow", { timeout: 50 }); } catch (e) { timedOut = true; }
-			if (!timedOut) throw new Error("timeout: 50 did not stop a 300ms call");
-			timedOut = false;
-			try { http.get("`+srv.URL+`/slow", { timeout: "50ms" }); } catch (e) { timedOut = true; }
-			if (!timedOut) throw new Error("timeout: '50ms' did not stop a 300ms call");
+			// A call that times out does not throw: the script gets status 0 and an error, and goes on.
+			const t1 = http.get("`+srv.URL+`/slow", { timeout: 50 });
+			if (t1.status !== 0 || t1.ok || !t1.error) throw new Error("timeout: 50 did not stop a 300ms call");
+			const t2 = http.get("`+srv.URL+`/slow", { timeout: "50ms" });
+			if (t2.status !== 0 || t2.ok || !t2.error) throw new Error("timeout: '50ms' did not stop a 300ms call");
 			if (http.get("`+srv.URL+`/slow", { timeout: "2s" }).status !== 200) throw new Error("a 2s limit failed");
 
 			const first = http.get("`+srv.URL+`/hop/2", { redirects: 0 });
 			if (first.status !== 302 || first.headers["Location"] !== "/hop/1") throw new Error("redirects: 0 got " + first.status);
 			if (http.get("`+srv.URL+`/hop/2", { redirects: 2 }).status !== 200) throw new Error("redirects: 2 did not follow two hops");
-			let stopped = "";
-			try { http.get("`+srv.URL+`/hop/3", { redirects: 2 }); } catch (e) { stopped = String(e); }
-			if (stopped.indexOf("stopped after 2 redirects") < 0) throw new Error("redirects: 2 on three hops: " + stopped);
+			const stopped = http.get("`+srv.URL+`/hop/3", { redirects: 2 });
+			if (stopped.status !== 0 || String(stopped.error).indexOf("stopped after 2 redirects") < 0) throw new Error("redirects: 2 on three hops: " + stopped.error);
 
 			const q = http.get("`+srv.URL+`/q?keep=1", { params: { page: 2, tag: ["a b", "c"], on: true } }).body;
 			if (q !== "keep=1&on=true&page=2&tag=a+b&tag=c") throw new Error("params: " + q);

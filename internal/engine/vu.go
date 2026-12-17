@@ -18,6 +18,12 @@ import (
 // caller's job, typically by deriving ctx from context.WithTimeout at
 // the executor level. A VU that never returns from iter will never
 // stop; protocol implementations are expected to respect ctx.
+// MinFailedIterationTime is the least time an iteration that ended in an error takes. A VU whose iteration failed
+// early (a script error before its sleep, a call that threw) waits out the rest of it before it starts the next one,
+// so a failure can never turn a VU into a tight loop that sends thousands of calls a second. An iteration that
+// takes longer than this, or that succeeds, is not delayed.
+var MinFailedIterationTime = time.Second
+
 func runVU(ctx context.Context, vuID int, iter IterationFunc, rec Recorder) {
 	tr, _ := rec.(IterationTracker)
 	vt := vuTracking(rec)
@@ -43,6 +49,22 @@ func runVU(ctx context.Context, vuID int, iter IterationFunc, rec Recorder) {
 			// After Record, so the iteration is never in neither place.
 			tr.End(start)
 		}
+		if err != nil {
+			pauseFor(ctx, MinFailedIterationTime-time.Since(start))
+		}
+	}
+}
+
+// pauseFor waits d, or until the run ends.
+func pauseFor(ctx context.Context, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
 	}
 }
 

@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"testing"
+
+	"github.com/vegaload/vegaload/internal/engine"
 )
 
 // TestMain keeps the tests away from the machine they run on: the live view
@@ -11,6 +13,8 @@ import (
 // to a service running on the developer's machine, open browser tabs, and write
 // into their real config directory.
 func TestMain(m *testing.M) {
+	// Tests make iterations fail on purpose and judge how many ran, so they skip the pause a failed iteration waits in a real run.
+	engine.MinFailedIterationTime = 0
 	dir, err := os.MkdirTemp("", "vegaload-test-config-*")
 	if err != nil {
 		panic(err)
