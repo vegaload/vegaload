@@ -3,7 +3,7 @@
 # ---- build stage ----
 # The build stage always runs on the build machine and cross-compiles, so a
 # multi-architecture image build does not have to emulate the Go compiler.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.10-alpine AS build
 WORKDIR /src
 ARG TARGETOS
 ARG TARGETARCH
