@@ -198,7 +198,7 @@ func (s *Server) serve(raw net.Conn) {
 		readOnly = v
 	}
 	be.Send(&pgproto3.ParameterStatus{Name: "default_transaction_read_only", Value: readOnly})
-	be.Send(&pgproto3.BackendKeyData{ProcessID: 1, SecretKey: 1})
+	be.Send(&pgproto3.BackendKeyData{ProcessID: 1, SecretKey: []byte{0, 0, 0, 1}})
 	be.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
 	if be.Flush() != nil {
 		return

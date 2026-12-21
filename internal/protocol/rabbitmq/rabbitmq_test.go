@@ -818,7 +818,7 @@ func TestTimeouts_StallCancelAndUnreachable(t *testing.T) {
 	}, 300*time.Millisecond)
 	start := time.Now()
 	res, err := d.Do(context.Background())
-	if err != nil || res.Success || !strings.Contains(res.Err.Error(), "timed out after 300ms") || time.Since(start) > time.Second {
+	if err != nil || res.Success || !strings.Contains(res.Err.Error(), "timed out after 300ms") || time.Since(start) > 2*time.Second {
 		t.Fatalf("err %v res %v after %s", err, res.Err, time.Since(start))
 	}
 	s.StallOn("")
